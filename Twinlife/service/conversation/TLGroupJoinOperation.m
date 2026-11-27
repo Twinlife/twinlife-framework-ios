@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -17,8 +17,6 @@
 #import "TLConversationImpl.h"
 #import "TLGroupConversationImpl.h"
 #import "TLTwinlifeImpl.h"
-#import "TLBinaryDecoder.h"
-#import "TLBinaryEncoder.h"
 #import "TLSignatureInfoIQ.h"
 
 #if 0
@@ -69,23 +67,15 @@ static const int ddLogLevel = DDLogLevelWarning;
     int64_t permissions = 0;
     NSString *signature = nil;
     NSString *publicKey = nil;
-    NSUUID *signedOffTwincodeId;
-    if (self) {
-        if (content) {
-            TLBinaryDecoder *decoder = [[TLBinaryDecoder alloc] initWithData:content];
-            
-            int schemaVersion = [decoder readInt];
-            if (schemaVersion <= GROUP_OPERATION_SCHEMA_VERSION_2) {
-                groupTwincodeId = [decoder readUUID];
-                memberTwincodeId = [decoder readUUID];
-                permissions = [decoder readLong];
-                if (schemaVersion == GROUP_OPERATION_SCHEMA_VERSION_2) {
-                    publicKey = [decoder readString];
-                    signedOffTwincodeId = [decoder readOptionalUUID];
-                    signature = [decoder readOptionalString];
-                }
-            }
-        }
+    NSUUID *signedOffTwincodeId = nil;
+    TLGroupOperationContent *operationContent = [TLGroupOperation deserializeOperation:content];
+    if (operationContent) {
+        groupTwincodeId = operationContent.groupTwincodeId;
+        memberTwincodeId = operationContent.memberTwincodeId;
+        permissions = operationContent.permissions;
+        publicKey = operationContent.publicKey;
+        signedOffTwincodeId = operationContent.signedOffTwincodeId;
+        signature = operationContent.signature;
     }
 
     self = [super initWithId:id type:type conversationId:conversationId creationDate:creationDate descriptorId:descriptorId groupTwincodeId:groupTwincodeId memberTwincodeId:memberTwincodeId];
@@ -96,6 +86,18 @@ static const int ddLogLevel = DDLogLevelWarning;
         _signedOffTwincodeId = signedOffTwincodeId;
     }
     return self;
+}
+
+- (nullable NSUUID *)groupTwincodeId {
+
+    TLInvitationDescriptor *invitationDescriptor = self.invitationDescriptor;
+    return invitationDescriptor ? invitationDescriptor.groupTwincodeId : [super groupTwincodeId];
+}
+
+- (nullable NSUUID *)memberTwincodeId {
+
+    TLInvitationDescriptor *invitationDescriptor = self.invitationDescriptor;
+    return invitationDescriptor ? invitationDescriptor.memberTwincodeId : [super memberTwincodeId];
 }
 
 - (nullable NSData *)serialize {
@@ -118,7 +120,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     DDLogVerbose(@"%@ executeWithConnection: %@", LOG_TAG, connection);
 
     TLInvitationDescriptor *invitationDescriptor = self.invitationDescriptor;
-    if (!invitationDescriptor) {
+    if (!invitationDescriptor && self.descriptor != 0) {
         TLDescriptor *descriptor = [connection loadDescriptorWithId:self.descriptor];
         if (!descriptor || ![descriptor isKindOfClass:[TLInvitationDescriptor class]]) {
             return TLBaseServiceErrorCodeExpired;
@@ -127,7 +129,8 @@ static const int ddLogLevel = DDLogLevelWarning;
         self.invitationDescriptor = invitationDescriptor;
     }
 
-    NSUUID *groupTwincodeId = [self groupTwincodeId];
+    // After a restart, the group twincode is known from the invitation.
+    NSUUID *groupTwincodeId = invitationDescriptor ? invitationDescriptor.groupTwincodeId : [self groupTwincodeId];
     if (!groupTwincodeId) {
         return TLBaseServiceErrorCodeExpired;
     }
@@ -135,9 +138,13 @@ static const int ddLogLevel = DDLogLevelWarning;
     int64_t requestId = [TLTwinlife newRequestId];
     [self updateWithRequestId:requestId];
 
-    if ([connection isSupportedWithMajorVersion:CONVERSATION_SERVICE_MAJOR_VERSION_2 minorVersion:CONVERSATION_SERVICE_MINOR_VERSION_18] && invitationDescriptor) {
+    if ([connection isSupportedWithMajorVersion:CONVERSATION_SERVICE_MAJOR_VERSION_2 minorVersion:CONVERSATION_SERVICE_MINOR_VERSION_18]) {
+        // A peer that supports the 2.18 version only accepts the JoinGroupIQ with the invitation:
+        // we must not fallback to the legacy IQ which is not serialized for the compact format.
+        if (!invitationDescriptor) {
+            return TLBaseServiceErrorCodeExpired;
+        }
 
-        NSUUID *groupTwincodeId = invitationDescriptor.groupTwincodeId;
         TLSignatureInfoIQ *signatureInfo = [connection createSignatureWithConnection:connection groupTwincodeId:groupTwincodeId];
         TLJoinGroupIQ *joinGroupIQ;
         if (signatureInfo) {
@@ -164,6 +171,14 @@ static const int ddLogLevel = DDLogLevelWarning;
         [connection sendMessageWithStatType:TLPeerConnectionServiceStatTypeIqSetJoinGroup data:data];
         return TLBaseServiceErrorCodeQueued;
     }
+}
+
+/// The operation expired, check if the descriptor must be updated.
+/// Returns YES if the descriptor must have its sent date marked with a failure.
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ expireWithDescriptor: %@", LOG_TAG, descriptor);
+
+    return YES;
 }
 
 - (NSString *)description {

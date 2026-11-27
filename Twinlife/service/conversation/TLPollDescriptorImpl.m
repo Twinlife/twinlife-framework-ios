@@ -198,7 +198,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     DDLogVerbose(@"%@ serialize", LOG_TAG);
 
     NSMutableString *result = [NSMutableString string];
-    [result appendString:self.question];
+    [TLDescriptor appendString:result value:self.question];
     [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
     [result appendString:[NSNumber numberWithLong:self.choices.count].stringValue];
     
@@ -206,7 +206,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
         [result appendString:[NSNumber numberWithInt:choice.position].stringValue];
         [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
-        [result appendString:choice.label];
+        [TLDescriptor appendString:result value:choice.label];
     }
     
     return result;

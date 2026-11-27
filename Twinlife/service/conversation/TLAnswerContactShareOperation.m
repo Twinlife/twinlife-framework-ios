@@ -86,7 +86,7 @@ static int ANSWER_CONTACT_SHARE_OPERATION_SCHEMA_VERSION = 1;
 
 - (nonnull instancetype)initWithId:(int64_t)id conversationId:(nonnull TLDatabaseIdentifier *)conversationId creationDate:(int64_t)creationDate descriptorId:(int64_t)descriptorId {
 
-    return [super initWithId:id type:TLConversationServiceOperationTypePushPoll conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+    return [super initWithId:id type:TLConversationServiceOperationTypeAnswerContactShare conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
 }
 
 - (TLBaseServiceErrorCode)executeWithConnection:(nonnull TLConversationConnection *)connection {
@@ -108,7 +108,7 @@ static int ANSWER_CONTACT_SHARE_OPERATION_SCHEMA_VERSION = 1;
 
     int64_t requestId = [TLTwinlife newRequestId];
     [self updateWithRequestId:requestId];
-    if ([connection isSupportedWithMajorVersion:CONVERSATION_SERVICE_MAJOR_VERSION_2 minorVersion:CONVERSATION_SERVICE_MINOR_VERSION_21]) {
+    if ([connection isSupportedWithMajorVersion:CONVERSATION_SERVICE_MAJOR_VERSION_2 minorVersion:CONVERSATION_SERVICE_MINOR_VERSION_22]) {
         TLInvitationDescriptorStatusType status = contactShareDescriptor.status;
         BOOL autoAnswer = contactShareDescriptor.autoAnswer;
         NSUUID *invitationTwincodeOutboundId  = contactShareDescriptor.invitationTwincodeOutboundId;
@@ -116,7 +116,7 @@ static int ANSWER_CONTACT_SHARE_OPERATION_SCHEMA_VERSION = 1;
         
         TLAnswerContactShareIQ *answerContactShareIQ = [[TLAnswerContactShareIQ alloc] initWithSerializer:[TLAnswerContactShareIQ SERIALIZER_1] requestId:requestId contactShareDescriptorId:contactShareDescriptor.descriptorId status:status autoAnswer:autoAnswer invitationTwincodeOutboundId:invitationTwincodeOutboundId invitationTwincodeOutboundPubkey:invitationTwincodeOutboundPubkey];
         
-        [connection sendPacketWithStatType:TLPeerConnectionServiceStatTypeIqSetPushPoll iq:answerContactShareIQ];
+        [connection sendPacketWithStatType:TLPeerConnectionServiceStatTypeIqSetAnswerContactShare iq:answerContactShareIQ];
         return TLBaseServiceErrorCodeQueued;
 
     } else {

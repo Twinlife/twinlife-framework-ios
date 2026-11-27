@@ -1,11 +1,12 @@
 /*
- *  Copyright (c) 2015-2024 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import "TLDatabaseServiceProvider.h"
@@ -33,7 +34,7 @@
 
 @interface TLTwincodeOutboundServiceProvider : TLDatabaseServiceProvider <TLTwincodeObjectFactory, TLTwincodesCleaner>
 
-- (nonnull instancetype)initWithService:(nonnull TLTwincodeOutboundService *)service database:(nonnull TLDatabaseService *)database;
+- (nonnull instancetype)initWithObserver:(nonnull id<TLDatabaseServiceObserver>)observer database:(nonnull TLDatabaseService *)database;
 
 - (nullable TLTwincodeOutbound *)loadTwincodeWithTwincodeId:(nonnull NSUUID *)twincodeId;
 
@@ -46,10 +47,6 @@
 - (nullable TLTwincodeOutbound *)importTwincodeWithTwincodeId:(nonnull NSUUID *)twincodeId attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes pubSigningKey:(nullable NSData *)pubSigningKey pubEncryptionKey:(nullable NSData *)pubEncryptionKey keyIndex:(int)keyIndex secretKey:(nullable NSData *)secretKey trustMethod:(TLTrustMethod)trustMethod modificationDate:(int64_t)modificationDate  refreshPeriod:(int64_t)refreshPeriod;
 
 - (nullable TLTwincodeOutbound *)refreshTwincodeWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes previousAttributes:(nonnull NSMutableArray<TLAttributeNameValue *> *)previousAttributes modificationDate:(int64_t)modificationDate;
-
-/// Refresh the twincode in the database when it was changed on the server.  The twincode is associated with the refresh
-/// timestamp and period.  The refresh update is scheduled to be the current date + refresh period.
-- (nullable TLTwincodeOutbound *)refreshTwincodeWithTwincodeId:(long)twincodeId attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes previousAttributes:(nonnull NSMutableArray<TLAttributeNameValue *> *)previousAttributes modificationDate:(int64_t)modificationDate;
 
 /// Get the next deadline date to refresh the twincodes.
 - (int64_t)getRefreshDeadline;

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -104,6 +104,9 @@ static TLFileDescriptorSerializer_4 *FILE_DESCRIPTOR_SERIALIZER_4 = nil;
 static TLSerializer *FILE_DESCRIPTOR_SERIALIZER_3 = nil;
 static TLSerializer *FILE_DESCRIPTOR_SERIALIZER_2 = nil;
 static const BOOL FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED = false;
+
+// Maximum length of a file extension (the extension is provided by the peer).
+static const NSUInteger FILE_DESCRIPTOR_MAX_EXTENSION_LENGTH = 64;
 
 #undef LOG_TAG
 #define LOG_TAG @"TLFileDescriptorSerializer_4"
@@ -282,6 +285,22 @@ static const BOOL FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED = false;
     return FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED;
 }
 
++ (nullable NSString *)checkExtension:(nullable NSString *)extension {
+    DDLogVerbose(@"%@ checkExtension: %@", LOG_TAG, extension);
+
+    if (!extension || extension.length > FILE_DESCRIPTOR_MAX_EXTENSION_LENGTH) {
+        return nil;
+    }
+
+    for (NSUInteger i = 0; i < extension.length; i++) {
+        const unichar c = [extension characterAtIndex:i];
+        if (c == '/' || c == '\\' || c < ' ' || c == 0x7f) {
+            return nil;
+        }
+    }
+    return extension;
+}
+
 - (BOOL)isAvailable {
     
     return self.length <= self.end;
@@ -350,7 +369,7 @@ static const BOOL FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED = false;
     self = [super initWithDescriptorId:descriptorId conversationId:conversationId sendTo:sendTo replyTo:replyTo expireTimeout:expireTimeout];
     
     if (self) {
-        _extension = extension;
+        _extension = [TLFileDescriptor checkExtension:extension];
         _length = length;
         _end = end;
         _copyAllowed = copyAllowed;
@@ -365,7 +384,7 @@ static const BOOL FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED = false;
     self = [super initWithTwincodeOutboundId:twincodeOutboundId sequenceId:sequenceId sendTo:sendTo replyTo:replyTo expireTimeout:expireTimeout createdTimestamp:createdTimestamp sentTimestamp:sentTimestamp];
     
     if (self) {
-        _extension = extension;
+        _extension = [TLFileDescriptor checkExtension:extension];
         _length = length;
         _end = end;
         _copyAllowed = copyAllowed;
@@ -394,7 +413,7 @@ static const BOOL FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED = false;
     self = [super initWithDescriptor:descriptor];
     
     if (self) {
-        _extension = extension;
+        _extension = [TLFileDescriptor checkExtension:extension];
         _length = length;
         _end = end;
         _copyAllowed = copyAllowed;
@@ -429,7 +448,7 @@ static const BOOL FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED = false;
     if(self) {
         _length = length;
         _end = end;
-        _extension = extension;
+        _extension = [TLFileDescriptor checkExtension:extension];
         _copyAllowed = (flags & DESCRIPTOR_FLAG_COPY_ALLOWED) != 0;
         _hasThumbnail = (flags & DESCRIPTOR_FLAG_HAS_THUMBNAIL) != 0;
     }
@@ -529,7 +548,11 @@ static const BOOL FILE_DESCRIPTOR_DEFAULT_COPY_ALLOWED = false;
 - (nullable NSString *)serialize {
     DDLogVerbose(@"%@ serialize", LOG_TAG);
 
-    return [NSString stringWithFormat:@"%lld\n%@", self.end, (self.extension ? self.extension : @"")];
+    NSMutableString *result = [[NSMutableString alloc] initWithCapacity:64];
+    [result appendFormat:@"%lld", self.end];
+    [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
+    [TLDescriptor appendString:result value:self.extension];
+    return result;
 }
 
 - (int)flags {

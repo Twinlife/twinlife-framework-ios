@@ -127,7 +127,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     return self;
 }
 
-- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder {
+- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder snapshot:(nonnull TLBackupSnapshot *)snapshot {
     DDLogVerbose(@"%@ backupWithBinaryEncoder: %@", LOG_TAG, encoder);
 
     if (self.date == -1 || !self.backupId || !self.salt || !self.applicationName || !self.applicationVersion) {

@@ -168,7 +168,7 @@ static TLSerializer *CALL_DESCRIPTOR_SERIALIZER_1 = nil;
         case 3:
             return TLPeerConnectionServiceTerminateReasonConnectivityError;
         case 4:
-            return TLPeerConnectionServiceTerminateReasonCancel;
+            return TLPeerConnectionServiceTerminateReasonDecline;
         case 5:
             return TLPeerConnectionServiceTerminateReasonDisconnected;
         case 6:

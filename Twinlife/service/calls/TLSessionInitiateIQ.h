@@ -12,7 +12,7 @@
 #define OFFER_DATA           0x01
 #define OFFER_AUDIO          0x02
 #define OFFER_VIDEO          0x04
-#define OFFER_VIDEO_BELL     0x08
+#define OFFER_TRANSFER_TAKE_CALL 0x08 // With OFFER_TRANSFER: the sender wants to take over the receiver's active call (added in 2.0, was OFFER_VIDEO_BELL before).
 #define OFFER_GROUP_CALL     0x10
 #define OFFER_ANSWER         0x20    // The SDP is an answer
 #define OFFER_COMPRESSED     0x40    // Indicates the SDP is compressed.

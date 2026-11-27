@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2025 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -56,7 +56,7 @@
     [encoder writeUUID:joinCallRoomIQ.callRoomId];
     [encoder writeUUID:joinCallRoomIQ.twincodeId];
     
-    [encoder writeInt:(int)joinCallRoomIQ.p2pSessionIds.count];
+    [encoder writeLength:(int)joinCallRoomIQ.p2pSessionIds.count max:TL_PEER_CALL_SERVICE_MAX_MEMBER_COUNT];
     
     for (TLPeerSessionInfo *p2pSessionId in joinCallRoomIQ.p2pSessionIds) {
         [encoder writeUUID:p2pSessionId.p2pSessionId];

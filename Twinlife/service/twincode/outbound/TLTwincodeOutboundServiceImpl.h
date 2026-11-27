@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2014-2025 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -170,14 +170,26 @@ typedef void (^TLGetInvitationCodeConsumer) (TLBaseServiceErrorCode errorCode, T
 @end
 
 //
+// Interface: TLDeleteInvitationCodePendingRequest ()
+//
+typedef void (^TLDeleteInvitationCodeConsumer) (TLBaseServiceErrorCode errorCode);
+
+@interface TLDeleteInvitationCodePendingRequest : TLTwincodePendingRequest
+
+@property (readonly, nonnull) TLDeleteInvitationCodeConsumer consumer;
+
+-(nonnull instancetype)initWithConsumer:(nonnull TLDeleteInvitationCodeConsumer)consumer;
+
+@end
+
+//
 // Interface: TLGetAllTwincodesPendingRequest ()
 //
 
-typedef void (^TLGetAllTwincodesConsumer) (TLBaseServiceErrorCode errorCode, NSDictionary<NSUUID *, NSArray<TLTwincodeInfo *> *> * _Nonnull serverTwincodes);
+typedef void (^TLGetAllTwincodesConsumer) (TLBaseServiceErrorCode errorCode, NSDictionary<NSUUID *, NSArray<TLTwincodeInfo *> *> * _Nullable serverTwincodes);
 
 @interface TLGetAllTwincodesPendingRequest : TLTwincodePendingRequest
 
-@property (readonly, nonnull) NSString *code;
 @property (readonly, nonnull) TLGetAllTwincodesConsumer consumer;
 
 -(nonnull instancetype)initWithConsumer:(nonnull TLGetAllTwincodesConsumer)consumer;

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -8,6 +8,7 @@
  */
 
 #import "TLUpdateTwincodeIQ.h"
+#import "TLTwincode.h"
 
 #import "TLDecoder.h"
 #import "TLEncoder.h"
@@ -63,9 +64,9 @@
     if (!updateTwincodeIQ.deleteAttributeNames) {
         [encoder writeInt:0];
     } else {
-        [encoder writeInt:(int)updateTwincodeIQ.deleteAttributeNames.count];
-        for (NSUUID *twincodeId in updateTwincodeIQ.deleteAttributeNames) {
-            [encoder writeUUID:twincodeId];
+        [encoder writeLength:(int)updateTwincodeIQ.deleteAttributeNames.count max:TL_TWINCODE_MAX_ATTRIBUTE_COUNT];
+        for (NSString *attributeName in updateTwincodeIQ.deleteAttributeNames) {
+            [encoder writeString:attributeName];
         }
     }
     [encoder writeOptionalData:updateTwincodeIQ.signature];

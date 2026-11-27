@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -102,6 +102,14 @@ static const int ddLogLevel = DDLogLevelWarning;
         [connection sendMessageWithStatType:TLPeerConnectionServiceStatTypeIqSetInviteGroup data:data];
         return TLBaseServiceErrorCodeQueued;
     }
+}
+
+/// The operation expired, check if the descriptor must be updated.
+/// Returns YES if the descriptor must have its sent date marked with a failure.
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ expireWithDescriptor: %@", LOG_TAG, descriptor);
+
+    return YES;
 }
 
 - (NSString *)description {

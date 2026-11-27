@@ -1,9 +1,10 @@
 /*
- *  Copyright (c) 2023-2024 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import <CocoaLumberjack.h>
@@ -18,7 +19,6 @@
 #import "TLGroupMemberConversationImpl.h"
 #import "TLConversationServiceImpl.h"
 #import "TLConversationImpl.h"
-#import "TLGroupConversationImpl.h"
 #import "TLClearDescriptorImpl.h"
 #import "TLObjectDescriptorImpl.h"
 #import "TLResetConversationOperation.h"
@@ -46,9 +46,6 @@
 
 #import "TLDecoder.h"
 #import "TLEncoder.h"
-#import "TLBinaryDecoder.h"
-#import "TLBinaryEncoder.h"
-#import "TLSerializerFactory.h"
 #import "TLTwincode.h"
 
 #if 0
@@ -63,7 +60,6 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @interface TLConversationMigration ()
 
-@property (readonly, nonnull) TLBaseService *service;
 @property (readonly, nonnull) TLDatabaseService *database;
 @property (readonly, nonnull) TLSerializerFactory *serializerFactory;
 @property (readonly, nonnull) TLConversationFactory *conversationFactory;
@@ -108,14 +104,13 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLConversationMigration
 
-- (nonnull instancetype)initWithService:(nonnull TLBaseService *)service database:(nonnull TLDatabaseService *)database conversationFactory:(nonnull TLConversationFactory *)conversationFactory {
-    DDLogVerbose(@"%@ initWithService: %@ database: %@", LOG_TAG, service, database);
+- (nonnull instancetype)initWithSerializerFactory:(nonnull TLSerializerFactory *)serializerFactory database:(nonnull TLDatabaseService *)database conversationFactory:(nonnull TLConversationFactory *)conversationFactory {
+    DDLogVerbose(@"%@ initWithSerializerFactory: %@ database: %@", LOG_TAG, serializerFactory, database);
     
     self = [super init];
     if (self) {
-        _service = service;
         _database = database;
-        _serializerFactory = service.twinlife.serializerFactory;
+        _serializerFactory = serializerFactory;
         _conversationFactory = conversationFactory;
         _objectMap = [[NSMutableDictionary alloc] init];
         _twincodeToConversationIdMap = [[NSMutableDictionary alloc] init];
@@ -590,7 +585,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                 if (!replyTo) {
                     replyTo = [NSNull alloc];
                 }
-                NSNumber *descriptorType = [NSNumber numberWithInt:[TLConversationServiceProvider fromDescriptorType:[descriptor getType]]];
+                NSNumber *descriptorType = [NSNumber numberWithInt:[descriptor descriptorCode]];
                 [transaction executeUpdate:@"INSERT INTO descriptor (id, cid, sequenceId, twincodeOutbound,"
                  " sentTo, replyTo, descriptorType, creationDate, sendDate, receiveDate, readDate, updateDate,"
                  " peerDeleteDate, deleteDate, expireTimeout, flags, value, content) VALUES(?, ?, ?, ?,"

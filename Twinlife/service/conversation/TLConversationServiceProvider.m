@@ -20,7 +20,6 @@
 #import "TLDatabase.h"
 
 #import "TLTwinlifeImpl.h"
-#import "TLConversationServiceImpl.h"
 #import "TLConversationMigration.h"
 #import "TLTwincodeOutboundServiceImpl.h"
 #import "TLRepositoryServiceImpl.h"
@@ -59,6 +58,8 @@
 #import "TLContactShareDescriptorImpl.h"
 #import "TLPushContactShareOperation.h"
 #import "TLAnswerContactShareOperation.h"
+#import "TLTwinlifeModule.h"
+#import "TLConversationProcessor.h"
 
 #if 0
 static const int ddLogLevel = DDLogLevelVerbose;
@@ -203,15 +204,12 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @interface TLConversationServiceProvider ()
 
-@property (readonly, nonnull) TLTwinlife *twinlife;
 @property (readonly, nonnull) NSMapTable<TLDescriptorId *, TLDescriptor *> *descriptorCache;
 @property (readonly, nonnull) TLConversationFactory *conversationFactory;
 @property (readonly, nonnull) TLGroupConversationFactory *groupConversationFactory;
-@property (readonly, nonnull) TLConversationService *conversationService;
-
+@property (readonly, nonnull) id<TLConversationServiceProviderObserver> conversationObserver;
+@property (nullable) NSMutableArray<id<TLConversationObjectFactory>> *conversationObjectFactories;
 @property FMDatabaseQueue *databaseQueue;
-
-+ (int)fromOperationType:(TLConversationServiceOperationType)type;
 
 @end
 
@@ -243,21 +241,31 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLConversationServiceProvider
 
-- (instancetype)initWithService:(nonnull TLConversationService *)service database:(nonnull TLDatabaseService *)database {
-    DDLogVerbose(@"%@: initWithService: %@", LOG_TAG, service);
+- (instancetype)initWithObserver:(nonnull id<TLConversationServiceProviderObserver>)observer database:(nonnull TLDatabaseService *)database {
+    DDLogVerbose(@"%@: initWithObserver: %@", LOG_TAG, observer);
     
-    self = [super initWithService:service database:database sqlCreate:CONVERSATION_TABLE table:TLDatabaseTableConversation];
+    self = [super initWithObserver:observer database:database sqlCreate:CONVERSATION_TABLE table:TLDatabaseTableConversation];
     
     if (self) {
-        _twinlife = service.twinlife;
         _conversationFactory = [[TLConversationFactory alloc] initWithDatabase:database];
         _groupConversationFactory = [[TLGroupConversationFactory alloc] initWithDatabase:database];
-        _conversationService = service;
+        _conversationObserver = observer;
         
         // Cache of descriptors with weak objects.
         _descriptorCache = [NSMapTable strongToWeakObjectsMapTable];
     }
     return self;
+}
+
+- (void)configureWithModules:(nonnull NSArray<TLTwinlifeModule *> *)modules {
+    DDLogVerbose(@"%@: configureWithModules: %@", LOG_TAG, modules);
+
+    self.conversationObjectFactories = [[NSMutableArray alloc] init];
+    for (TLTwinlifeModule *module in modules) {
+        if ([module conformsToProtocol:@protocol(TLConversationObjectFactory)]) {
+            [self.conversationObjectFactories addObject:(id<TLConversationObjectFactory>)module];
+        }
+    }
 }
 
 - (void)onCreateWithTransaction:(nonnull TLTransaction *)transaction {
@@ -351,7 +359,7 @@ static const int ddLogLevel = DDLogLevelWarning;
      */
     [self onCreateWithTransaction:transaction];
     if (oldVersion < 20) {
-        TLConversationMigration *conversationMigration = [[TLConversationMigration alloc] initWithService:self.service database:self.database conversationFactory:self.conversationFactory];
+        TLConversationMigration *conversationMigration = [[TLConversationMigration alloc] initWithSerializerFactory:[self.conversationObserver serializerFactory] database:self.database conversationFactory:self.conversationFactory];
         
         [conversationMigration upgradeWithTransaction:transaction oldVersion:oldVersion newVersion:newVersion];
     } else if (oldVersion == 20) {
@@ -414,7 +422,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     for (TLConversationDeleteInfo *deleteInfo in toDelete) {
         TLDatabaseIdentifier *identifier;
         if (deleteInfo.groupId.longLongValue > 0 && deleteInfo.cid.longLongValue != deleteInfo.groupId.longLongValue) {
-            [self internalDeleteGroupMemberConversationWithTransaction:transaction subjectId:deleteInfo.subjectId conversationId:deleteInfo.cid groupId:deleteInfo.subjectId twincodeId:twincodeId];
+            [self internalDeleteGroupMemberConversationWithTransaction:transaction subjectId:deleteInfo.subjectId conversationId:deleteInfo.cid groupId:deleteInfo.groupId twincodeId:twincodeId];
             identifier = [[TLDatabaseIdentifier alloc] initWithIdentifier:deleteInfo.cid.longLongValue factory:self.groupConversationFactory];
         } else {
             [self internalDeleteConversationWithTransaction:transaction subjectId:deleteInfo.subjectId conversationId:deleteInfo.cid];
@@ -432,7 +440,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     }
     
     if (deleteList.count > 0) {
-        [self.conversationService notifyDeletedConversationWithList:deleteList];
+        [self.conversationObserver notifyDeletedConversationWithList:deleteList];
     }
 }
 
@@ -462,6 +470,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         if (filter) {
             [query filterOwner:filter.owner field:@"r.owner"];
             [query filterName:filter.name field:@"r.name"];
+            [query filterTwincode:filter.twincodeOutbound field:@"r.twincodeOutbound"];
         }
         
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
@@ -512,14 +521,14 @@ static const int ddLogLevel = DDLogLevelWarning;
     // Look in the cache for the Contact conversation.
     TLDatabaseIdentifier *identifier = [[TLDatabaseIdentifier alloc] initWithIdentifier:conversationId factory:self.conversationFactory];
     id<TLDatabaseObject> object = [self.database getCacheWithIdentifier:identifier];
-    if (object) {
+    if (object && [object isKindOfClass:[TLConversationImpl class]]) {
         return (id<TLConversation>) object;
     }
     
     // Likewise for a Group conversation.
     identifier = [[TLDatabaseIdentifier alloc] initWithIdentifier:conversationId factory:self.groupConversationFactory];
     object = [self.database getCacheWithIdentifier:identifier];
-    if (object) {
+    if (object && [object isKindOfClass:[TLGroupConversationImpl class]]) {
         return (id<TLConversation>) object;
     }
     
@@ -617,11 +626,14 @@ static const int ddLogLevel = DDLogLevelWarning;
         
         FMResultSet *resultSet = [database executeQuery:query, param1, param2];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
-        if ([resultSet next]) {
+        while ([resultSet next]) {
             conversation = [self loadConversationWithCursor:resultSet];
+            if (conversation) {
+                break;
+            }
         }
         [resultSet close];
     }];
@@ -639,10 +651,13 @@ static const int ddLogLevel = DDLogLevelWarning;
         if (cid > 0) {
             TLDatabaseIdentifier *identifier = [[TLDatabaseIdentifier alloc] initWithIdentifier:cid factory:self.conversationFactory];
             id<TLDatabaseObject> object = [self.database getCacheWithIdentifier:identifier];
-            if (object) {
+            if (object && [object isKindOfClass:[TLConversationImpl class]]) {
                 result = (TLConversationImpl *)object;
             } else {
-                result = [self loadConversationWithId:cid];
+                id<TLConversation> conversation = [self loadConversationWithId:cid];
+                if (conversation && [conversation isKindOfClass:[TLConversationImpl class]]) {
+                    result = (TLConversationImpl *)conversation;
+                }
             }
         } else {
             cid = [transaction allocateIdWithTable:TLDatabaseTableConversation];
@@ -683,7 +698,10 @@ static const int ddLogLevel = DDLogLevelWarning;
             if (object && [object isKindOfClass:[TLGroupConversationImpl class]]) {
                 result = (TLGroupConversationImpl *)object;
             } else {
-                result = (TLGroupConversationImpl *)[self loadConversationWithId:cid];
+                id<TLConversation> conversation = [self loadConversationWithId:cid];
+                if (conversation && [conversation isKindOfClass:[TLGroupConversationImpl class]]) {
+                    result = (TLGroupConversationImpl *)conversation;
+                }
             }
         } else {
             cid = [transaction allocateIdWithTable:TLDatabaseTableConversation];
@@ -760,12 +778,22 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (nullable id<TLConversation>)restoreGroupConversationWithDatabaseId:(int64_t)databaseId conversationId:(nonnull NSUUID *)conversationId creationDate:(int64_t)creationDate groupId:(int64_t)groupId subjectId:(int64_t)subjectId peerTwincodeOutboundId:(nonnull NSUUID *)peerTwincodeOutboundId resourceId:(nonnull NSUUID *)resourceId peerResourceId:(nullable NSUUID *)peerResourceId invitedContactId:(nullable NSUUID *)invitedContactId permissions:(int64_t)permissions joinPermissions:(int64_t)joinPermissions flags:(int)flags {
     DDLogVerbose(@"%@ restoreGroupConversationWithDatabaseId: %lld", LOG_TAG, databaseId);
 
+    __block BOOL stored = NO;
     [self inTransaction:^(TLTransaction *transaction) {
+        // The peerTwincodeOutbound column is the twincode outbound key: resolve the UUID saved in the backup.
+        TLTwincodeOutbound *peerTwincodeOutbound = [transaction loadOrStoreTwincodeOutboundId:peerTwincodeOutboundId];
+        if (!peerTwincodeOutbound) {
+            return;
+        }
         [transaction executeUpdate:@"INSERT INTO conversation (id, groupId, uuid, subject, creationDate,"
-         " peerTwincodeOutbound, resourceId, permissions, joinPermissions,"
-         " flags) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [NSNumber numberWithLongLong:databaseId], [NSNumber numberWithLongLong:groupId], [TLDatabaseService toObjectWithUUID:conversationId], [NSNumber numberWithLongLong:subjectId], [NSNumber numberWithLongLong:creationDate], [TLDatabaseService toObjectWithUUID:peerTwincodeOutboundId], [TLDatabaseService toObjectWithUUID:resourceId], [NSNumber numberWithLongLong:permissions], [NSNumber numberWithLongLong:joinPermissions], [NSNumber numberWithInt:flags]];
+         " peerTwincodeOutbound, resourceId, peerResourceId, permissions, joinPermissions,"
+         " flags) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [NSNumber numberWithLongLong:databaseId], [NSNumber numberWithLongLong:groupId], [TLDatabaseService toObjectWithUUID:conversationId], [NSNumber numberWithLongLong:subjectId], [NSNumber numberWithLongLong:creationDate], [peerTwincodeOutbound.identifier identifierNumber], [TLDatabaseService toObjectWithUUID:resourceId], [TLDatabaseService toObjectWithUUID:peerResourceId], [NSNumber numberWithLongLong:permissions], [NSNumber numberWithLongLong:joinPermissions], [NSNumber numberWithInt:flags]];
         [transaction commit];
+        stored = YES;
     }];
+    if (!stored) {
+        return nil;
+    }
 
     return [self loadConversationWithId:databaseId];
 }
@@ -818,7 +846,7 @@ static const int ddLogLevel = DDLogLevelWarning;
       " WHERE peerTwout.twincodeId=? AND c.id = c.groupId";
 
     id<TLConversation> conversation = [self loadConversationWithQuery:query param1:[TLDatabaseService toObjectWithUUID:twincodeId] param2:nil];
-    if (!conversation) {
+    if (!conversation || ![conversation isKindOfClass:[TLGroupConversationImpl class]]) {
         return nil;
     }
     return (TLGroupConversationImpl *)conversation;
@@ -855,7 +883,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (void)internalDeleteConversationWithTransaction:(nonnull TLTransaction *)transaction subjectId:(nonnull NSNumber *)subjectId conversationId:(nonnull NSNumber *)conversationId {
-    DDLogVerbose(@"%@ internalDeleteConversationWithTransaction: %@ subjectId: %@ conversationId: %@", LOG_TAG, conversationId, subjectId, conversationId);
+    DDLogVerbose(@"%@ internalDeleteConversationWithTransaction: %@ subjectId: %@ conversationId: %@", LOG_TAG, transaction, subjectId, conversationId);
 
     [transaction executeUpdate:@"DELETE FROM operation WHERE cid=?", conversationId];
     [transaction executeUpdate:@"DELETE FROM invitation WHERE id IN (SELECT invitation.id FROM invitation"
@@ -867,26 +895,33 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (void)internalDeleteGroupMemberConversationWithTransaction:(nonnull TLTransaction *)transaction subjectId:(nonnull NSNumber *)subjectId conversationId:(nonnull NSNumber *)conversationId groupId:(nonnull NSNumber *)groupId twincodeId:(nullable NSNumber *)twincodeId {
-    DDLogVerbose(@"%@ internalDeleteGroupMemberConversationWithTransaction: %@ subjectId: %@ conversationId: %@ groupId: %@ twincodeId: %@", LOG_TAG, conversationId, subjectId, conversationId, groupId, twincodeId);
+    DDLogVerbose(@"%@ internalDeleteGroupMemberConversationWithTransaction: %@ subjectId: %@ conversationId: %@ groupId: %@ twincodeId: %@", LOG_TAG, transaction, subjectId, conversationId, groupId, twincodeId);
     
     // When the group member's twincode is not known, try to get the peer twincode from the conversation.
     if (twincodeId == nil) {
-        twincodeId = [NSNumber numberWithLong:[transaction longForQuery:@"SELECT peerTwincodeOutbound FROM conversation"
-                                               " WHERE id=?", conversationId]];
+        long peerTwincodeId = [transaction longForQuery:@"SELECT peerTwincodeOutbound FROM conversation"
+                               " WHERE id=?", conversationId];
+        if (peerTwincodeId > 0) {
+            twincodeId = [NSNumber numberWithLong:peerTwincodeId];
+        }
     }
+
+    // The group member descriptors, annotations and invitations are stored with the group conversation id.
     if (twincodeId != nil) {
         [transaction executeUpdate:@"DELETE FROM invitation WHERE id IN (SELECT invitation.id FROM invitation"
-         " INNER JOIN descriptor ON invitation.id=descriptor.id WHERE descriptor.cid=? AND descriptor.twincodeOutbound=?)", conversationId, twincodeId];
-        [transaction executeUpdate:@"DELETE FROM annotation WHERE cid=? AND peerTwincodeOutbound=?", conversationId, twincodeId];
-        [transaction executeUpdate:@"DELETE FROM descriptor WHERE cid=? AND twincodeOutbound=?", conversationId, twincodeId];
+         " INNER JOIN descriptor ON invitation.id=descriptor.id WHERE descriptor.cid=? AND descriptor.twincodeOutbound=?)", groupId, twincodeId];
+        [transaction executeUpdate:@"DELETE FROM annotation WHERE cid=? AND peerTwincodeOutbound=?", groupId, twincodeId];
+        [transaction executeUpdate:@"DELETE FROM descriptor WHERE cid=? AND twincodeOutbound=?", groupId, twincodeId];
         [transaction deleteNotificationsWithSubjectId:subjectId twincodeId:twincodeId descriptorId:nil];
     }
+
+    // Delete operations for this group member conversation.
     [transaction executeUpdate:@"DELETE FROM operation WHERE cid=?", conversationId];
     [transaction deleteWithDatabaseId:conversationId.longLongValue table:TLDatabaseTableConversation];
 }
 
 - (void)internalDeleteGroupInvitationsWithTransaction:(nonnull TLTransaction *)transaction subjectId:(nonnull NSNumber *)subjectId conversationId:(nonnull NSNumber *)conversationId {
-    DDLogVerbose(@"%@ internalDeleteGroupInvitationsWithTransaction: %@ subjectId: %@ conversationId: %@", LOG_TAG, conversationId, subjectId, conversationId);
+    DDLogVerbose(@"%@ internalDeleteGroupInvitationsWithTransaction: %@ subjectId: %@ conversationId: %@", LOG_TAG, transaction, subjectId, conversationId);
 
     NSArray<NSNumber *> *ids = [transaction listIdsWithSQL:@"SELECT id FROM invitation WHERE groupId=?", conversationId];
     if (ids && ids.count > 0) {
@@ -918,7 +953,8 @@ static const int ddLogLevel = DDLogLevelWarning;
             if (resultSet && [resultSet next]) {
                 int currentLock = [resultSet intForColumnIndex:0];
                 int64_t lockDate = [resultSet longLongIntForColumnIndex:1];
-                if (![self.twinlife isProcessActive:currentLock date:lockDate]) {
+                [resultSet close];
+                if (![self.conversationObserver isProcessActive:currentLock date:lockDate]) {
                     [transaction executeUpdate:@"UPDATE conversation SET lock=?, lastConnectDate=?"
                      " WHERE id=? AND (lock=? OR lastConnectDate < ?)", lockNumber, [NSNumber numberWithLongLong:lastConnectDate], cid, [NSNumber numberWithInt:currentLock], [NSNumber numberWithLongLong:ignoreOlderDate]];
                     if ([transaction changes] == 0) {
@@ -932,6 +968,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                 }
             } else {
                 // Update failed: lock is already taken by another process.
+                [resultSet close];
                 lastConnectDate = 0;
             }
         }
@@ -979,7 +1016,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (int)countDescriptorsWithConversation:(nonnull id<TLConversation>)conversation {
     DDLogVerbose(@"%@ countDescriptorsWithConversation: %@", LOG_TAG, conversation);
     
-    __block int count;
+    __block int count = 0;
     [self inDatabase:^(FMDatabase *database) {
         NSNumber *cid = [conversation.identifier identifierNumber];
         count = [database intForQuery:@"SELECT COUNT(*) FROM descriptor WHERE cid=?", cid];
@@ -1004,11 +1041,11 @@ static const int ddLogLevel = DDLogLevelWarning;
         if (twincodeOutboundId) {
             [query filterUUID:twincodeOutboundId field:@"twout.twincodeId"];
         } else {
-            [query appendString:@"GROUP BY twout.twincodeId"];
+            [query appendString:@" GROUP BY twout.twincodeId"];
         }
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -1161,7 +1198,7 @@ static const int ddLogLevel = DDLogLevelWarning;
             
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
 
@@ -1232,7 +1269,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if ([resultSet next]) {
@@ -1250,7 +1287,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                      [NSNumber numberWithLongLong:descriptor.conversationId],
                      [NSNumber numberWithLongLong:descriptorId.id]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
 
@@ -1258,7 +1295,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         while ([resultSet next]) {
             TLDescriptorAnnotationType type = [TLConversationServiceProvider toDescriptorAnnotationType:[resultSet intForColumnIndex:0]];
             if (type != TLDescriptorAnnotationTypeInvalid) {
-                int64_t value = [resultSet longForColumnIndex:1];
+                int64_t value = [resultSet longLongIntForColumnIndex:1];
                 NSUUID *twincodeOutboundId = [resultSet uuidForColumnIndex:2];
                 
                 if (!twincodeOutboundId) {
@@ -1272,7 +1309,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                 
                 NSMutableArray<TLDescriptorAnnotation *> *peerAnnotations = annotations[twincodeOutboundId];
                 
-                if (!annotations) {
+                if (!peerAnnotations) {
                     peerAnnotations = [[NSMutableArray alloc] init];
                     annotations[twincodeOutboundId] = peerAnnotations;
                 }
@@ -1346,7 +1383,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
 
@@ -1383,7 +1420,7 @@ static const int ddLogLevel = DDLogLevelWarning;
             // Step 2: run the query and dispatch the annotation to the corresponding descriptor.
             resultSet = [database executeQuery:[annotationsQuery sql] withArgumentsInArray:[annotationsQuery sqlParams]];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
                 return;
             }
             
@@ -1392,14 +1429,14 @@ static const int ddLogLevel = DDLogLevelWarning;
                 TLDescriptorAnnotationType type = [TLConversationServiceProvider toDescriptorAnnotationType:[resultSet intForColumnIndex:1]];
                 TLDescriptor *descriptor = descriptorMap[[NSNumber numberWithLongLong:descriptorId]];
                 if (descriptor && type != TLDescriptorAnnotationTypeInvalid) {
-                    int value = [resultSet intForColumnIndex:2];
+                    int64_t value = [resultSet longLongIntForColumnIndex:2];
                     NSUUID *twincodeOutboundId = [resultSet uuidForColumnIndex:3];
                     
                     if (!twincodeOutboundId) {
                         if (conversation) {
                             twincodeOutboundId = conversation.twincodeOutboundId;
                         } else {
-                            DDLogWarn(@"%@ No twincodeOutboundId for annotation %d=%d, descriptor: %@", LOG_TAG, type, value, descriptor);
+                            DDLogWarn(@"%@ No twincodeOutboundId for annotation %d=%lld, descriptor: %@", LOG_TAG, type, value, descriptor);
                             continue;
                         }
                     }
@@ -1433,13 +1470,13 @@ static const int ddLogLevel = DDLogLevelWarning;
     //  d.sendDate, d.receiveDate, d.readDate, d.updateDate, d.peerDeleteDate, d.deleteDate,
     //  d.expireTimeout, d.flags, d.content, d.value
 
-    int64_t id = [resultSet longLongIntForColumnIndex:0];
+    int64_t dbId = [resultSet longLongIntForColumnIndex:0];
     int64_t cid = [resultSet longLongIntForColumnIndex:1];
     int64_t sequenceId = [resultSet longLongIntForColumnIndex:2];
     int64_t twincodeOutboundId = [resultSet longLongIntForColumnIndex:3];
     int64_t sendToId = [resultSet longLongIntForColumnIndex:4];
     int64_t replyToId = [resultSet longLongIntForColumnIndex:5];
-    int descriptorType = [resultSet intForColumnIndex:8];
+    int descriptorCode = [resultSet intForColumnIndex:8];
     int64_t creationDate = [resultSet longLongIntForColumnIndex:9];
     int64_t sendDate = [resultSet longLongIntForColumnIndex:10];
     int64_t receiveDate = [resultSet longLongIntForColumnIndex:11];
@@ -1457,7 +1494,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         return nil;
     }
 
-    TLDescriptorId *descriptorId = [[TLDescriptorId alloc] initWithId:id twincodeOutboundId:twincodeOutbound.uuid sequenceId:sequenceId];
+    TLDescriptorId *descriptorId = [[TLDescriptorId alloc] initWithId:dbId twincodeOutboundId:twincodeOutbound.uuid sequenceId:sequenceId];
     NSUUID *sendTo = nil;
     if (sendToId > 0) {
         TLTwincodeOutbound *sendTwincodeOutbound = [self.database loadTwincodeOutboundWithId:sendToId];
@@ -1478,55 +1515,63 @@ static const int ddLogLevel = DDLogLevelWarning;
         }
     }
 
-    switch (descriptorType) {
-         case 1: // Generic descriptor (not used)
-             return nil;
-
-         case 2: // Message/Object descriptor
+    switch (descriptorCode) {
+        case 1: // Generic descriptor (not used)
+            return nil;
+            
+        case 2: // Message/Object descriptor
             return [[TLObjectDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content];
-
-         case 3: // TransientDescriptor
-             return nil;
-
-         case 4: // FileDescriptor (should not be used)
-             return nil;
-
-         case 5: // ImageDescriptor
+            
+        case 3: // TransientDescriptor
+            return nil;
+            
+        case 4: // FileDescriptor (should not be used)
+            return nil;
+            
+        case 5: // ImageDescriptor
             return [[TLImageDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content length:value];
-
+            
         case 6: // AudioDescriptor
             return [[TLAudioDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content length:value];
-
-         case 7: // VideoDescriptor
+            
+        case 7: // VideoDescriptor
             return [[TLVideoDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content length:value];
-
-         case 8: // NamedFileDescriptor
+            
+        case 8: // NamedFileDescriptor
             return [[TLNamedFileDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content length:value];
-
-         case 9: // Invitation descriptor
+            
+        case 9: // Invitation descriptor
             return [[TLInvitationDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content status:value];
-
-         case 10: // Geolocation descriptor
+            
+        case 10: // Geolocation descriptor
             return [[TLGeolocationDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content];
-
-         case 11: // Twincode descriptor
+            
+        case 11: // Twincode descriptor
             return [[TLTwincodeDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content];
-
-         case 12: // Call descriptor
+            
+        case 12: // Call descriptor
             return [[TLCallDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content duration:value];
-
-         case 13: // Clear descriptor
+            
+        case 13: // Clear descriptor
             return [[TLClearDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout clearDate:value];
- 
+            
         case 14: // Poll descriptor
-           return [[TLPollDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content];
-      
+            return [[TLPollDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content];
+            
         case 15: // Contact Share descriptor
-           return [[TLContactShareDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content value:value];
-        
+            return [[TLContactShareDescriptor alloc] initWithDescriptorId:descriptorId conversationId:cid creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content value:value];
+            
         default:
-             return nil;
-     }
+            break;
+    }
+
+    for (id<TLConversationObjectFactory> conversationFactory in self.conversationObjectFactories) {
+        TLDescriptor *descriptor = [conversationFactory createDescriptorWithCode:descriptorCode descriptorId:descriptorId conversationId:cid sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags content:content value:value];
+        if (descriptor) {
+            return descriptor;
+        }
+    }
+    return nil;
 }
 
 + (nonnull NSString *)filterWithTypes:(nullable NSArray<NSNumber *> *)types {
@@ -1607,7 +1652,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     NSNumber *seq = [NSNumber numberWithLongLong:descriptorId.sequenceId];
     NSNumber *cid = [NSNumber numberWithLongLong:descriptor.conversationId];
     NSNumber *twincode = [twincodeOutbound.identifier identifierNumber];
-    NSNumber *descriptorType = [NSNumber numberWithInt:[TLConversationServiceProvider fromDescriptorType:[descriptor getType]]];
+    NSNumber *descriptorType = [NSNumber numberWithInt:[descriptor descriptorCode]];
     
     TLDescriptorId *replyTo = descriptor.replyTo;
     NSObject *replyToDescriptorId = [NSNull alloc];
@@ -1643,6 +1688,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (nullable TLInvitationDescriptor *)createInvitationWithConversation:(nonnull id<TLConversation>)conversation group:(nonnull TLGroupConversationImpl *)group name:(nonnull NSString *)name publicKey:(nullable NSString *)publicKey {
+    DDLogVerbose(@"%@ createInvitationWithConversation: %@ group: %@ name: %@", LOG_TAG, conversation, group, name);
 
     TLTwincodeOutbound *groupTwincode = group.subject.peerTwincodeOutbound;
     if (!groupTwincode) {
@@ -1661,7 +1707,9 @@ static const int ddLogLevel = DDLogLevelWarning;
         int64_t sequenceId = [transaction allocateIdWithTable:TLDatabaseSequence];
         TLDescriptorId *descriptorId = [[TLDescriptorId alloc] initWithId:did twincodeOutboundId:conversation.twincodeOutboundId sequenceId:sequenceId];
         TLInvitationDescriptor *descriptor = [[TLInvitationDescriptor alloc] initWithDescriptorId:descriptorId conversationId:conversation.identifier.identifier groupTwincodeId:groupTwincode.uuid inviterTwincodeId:inviterTwincode.uuid name:name publicKey:publicKey];
-        [self internalInsertWithTransaction:transaction descriptor:descriptor];
+        if (![self internalInsertWithTransaction:transaction descriptor:descriptor]) {
+            return;
+        }
         [transaction executeUpdate:@"INSERT INTO invitation(id, groupId, inviterMember)"
          " VALUES(?, ?, ?)", [NSNumber numberWithLongLong:did], groupId, [inviterTwincode.databaseId identifierNumber]];
         [transaction commit];
@@ -1689,18 +1737,21 @@ static const int ddLogLevel = DDLogLevelWarning;
         FMResultSet *resultSet = [transaction executeQuery:@"SELECT d.id FROM descriptor AS d"
                                   " WHERE d.cid=? AND d.sequenceId=? AND d.twincodeOutbound=?", conversationId, sequenceId, [twincodeOutbound.identifier identifierNumber]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
             return;
         }
         if (![resultSet next]) {
-            [descriptor updateWithConversationId:localCid descriptorId:[transaction allocateIdWithTable:TLDatabaseTableDescriptor]];
             [resultSet close];
-            [self internalInsertWithTransaction:transaction descriptor:descriptor];
+            [descriptor updateWithConversationId:localCid descriptorId:[transaction allocateIdWithTable:TLDatabaseTableDescriptor]];
+            if (![self internalInsertWithTransaction:transaction descriptor:descriptor]) {
+                return;
+            }
             [transaction commit];
             result = TLConversationServiceProviderResultStored;
         } else {
-            [descriptor updateWithConversationId:localCid descriptorId:[resultSet longLongIntForColumnIndex:0]];
+            int64_t descriptorId = [resultSet longLongIntForColumnIndex:0];
             [resultSet close];
+            [descriptor updateWithConversationId:localCid descriptorId:descriptorId];
             [transaction commit];
             @synchronized (self) {
                 [self.descriptorCache setObject:descriptor forKey:descriptor.descriptorId];
@@ -1716,7 +1767,19 @@ static const int ddLogLevel = DDLogLevelWarning;
 
     [self inTransaction:^(TLTransaction *transaction) {
         NSObject *content = [TLDatabaseService toObjectWithString:[descriptor serialize]];
-        [transaction executeUpdate:@"UPDATE descriptor SET content=?, value=?, sendDate=?, receiveDate=?, readDate=?, updateDate=?, deleteDate=?, peerDeleteDate=?, flags=? WHERE id=?", content, [NSNumber numberWithLongLong:[descriptor value]], [NSNumber numberWithLongLong:descriptor.sentTimestamp], [NSNumber numberWithLongLong:descriptor.receivedTimestamp], [NSNumber numberWithLongLong:descriptor.readTimestamp], [NSNumber numberWithLongLong:descriptor.updatedTimestamp], [NSNumber numberWithLongLong:descriptor.deletedTimestamp], [NSNumber numberWithLongLong:descriptor.peerDeletedTimestamp], [NSNumber numberWithInt:descriptor.flags], [NSNumber numberWithLongLong:descriptor.descriptorId.id]];
+        NSNumber *did = [NSNumber numberWithLongLong:descriptor.descriptorId.id];
+        [transaction executeUpdate:@"UPDATE descriptor SET content=?, value=?, sendDate=?, receiveDate=?, readDate=?, updateDate=?, deleteDate=?, peerDeleteDate=?, flags=? WHERE id=?", content, [NSNumber numberWithLongLong:[descriptor value]], [NSNumber numberWithLongLong:descriptor.sentTimestamp], [NSNumber numberWithLongLong:descriptor.receivedTimestamp], [NSNumber numberWithLongLong:descriptor.readTimestamp], [NSNumber numberWithLongLong:descriptor.updatedTimestamp], [NSNumber numberWithLongLong:descriptor.deletedTimestamp], [NSNumber numberWithLongLong:descriptor.peerDeletedTimestamp], [NSNumber numberWithInt:descriptor.flags], did];
+
+        // Record the member who joined the group through this invitation.
+        if ([descriptor isKindOfClass:[TLInvitationDescriptor class]]) {
+            NSUUID *memberId = ((TLInvitationDescriptor *)descriptor).memberTwincodeId;
+            if (memberId) {
+                TLTwincodeOutbound *memberTwincode = [transaction loadOrStoreTwincodeOutboundId:memberId];
+                if (memberTwincode) {
+                    [transaction executeUpdate:@"UPDATE invitation SET joinedMember=? WHERE id=?", [memberTwincode.identifier identifierNumber], did];
+                }
+            }
+        }
         [transaction commit];
     }];
     
@@ -1787,36 +1850,56 @@ static const int ddLogLevel = DDLogLevelWarning;
             NSNumber *twincodeId = [twincodeOutbound.identifier identifierNumber];
             NSNumber *sequenceId = [NSNumber numberWithLongLong:descriptorId.sequenceId];
             if (keepMediaMessages) {
-                // Step 1: use a subquery to delete the annotations since DELETE+JOIN is not possible with SQLite.
+                // Step 1: identify the operations that must be removed before deleting the descriptors.
+                [deletedOperations addObjectsFromArray:[transaction listIdsWithSQL:@"SELECT o.id FROM descriptor AS d"
+                                                        " INNER JOIN operation AS o ON d.id = o.descriptor"
+                                                        " WHERE d.cid=? AND d.twincodeOutbound=? AND d.sequenceId<=?"
+                                                        " AND d.descriptorType != 2 AND d.descriptorType != 5 AND d.descriptorType != 7"
+                                                        " AND d.descriptorType != 9 AND d.descriptorType != 11", conversationId, twincodeId, sequenceId]];
+
+                // Step 2: use a subquery to delete the annotations since DELETE+JOIN is not possible with SQLite.
                 // We only delete the annotations of deleted descriptors.
                 [transaction executeUpdate:@"DELETE FROM annotation WHERE descriptor IN "
                  " (SELECT d.id FROM descriptor AS d WHERE d.cid=? AND d.twincodeOutbound=? AND d.sequenceId<=?"
                  " AND d.descriptorType != 2 AND d.descriptorType != 5 AND d.descriptorType != 7"
                  " AND d.descriptorType != 9 AND d.descriptorType != 11)", conversationId, twincodeId, sequenceId];
                 
-                // Step 2: delete the descriptors but keep messages, images, video, invitations.
-                [transaction executeUpdate:@"DELETE FROM descriptor AS d WHERE d.cid=? AND d.twincodeOutbound=? AND d.sequenceId<=?"
-                 " AND d.descriptorType != 2 AND d.descriptorType != 5 AND d.descriptorType != 7"
-                 " AND d.descriptorType != 9 AND d.descriptorType != 11", conversationId, twincodeId, sequenceId];
+                // Step 3: delete the descriptors but keep messages, images, video, invitations.
+                [transaction executeUpdate:@"DELETE FROM descriptor WHERE cid=? AND twincodeOutbound=? AND sequenceId<=?"
+                 " AND descriptorType != 2 AND descriptorType != 5 AND descriptorType != 7"
+                 " AND descriptorType != 9 AND descriptorType != 11", conversationId, twincodeId, sequenceId];
                 
                 if ([transaction changes] > 0) {
                     result = YES;
                 }
                 
-                // Step 3: clear the length of image and video descriptors.
+                // Step 4: clear the length of image and video descriptors.
                 [transaction executeUpdate:@"UPDATE descriptor SET value=0"
                  " WHERE cid=? AND twincodeOutbound=? AND sequenceId<=?"
                  " AND (descriptorType = 5 OR descriptorType =7)", conversationId, twincodeId, sequenceId];
                 
             } else {
+                // Step 1: identify the operations that must be removed before deleting the descriptors.
+                [deletedOperations addObjectsFromArray:[transaction listIdsWithSQL:@"SELECT o.id FROM descriptor AS d"
+                                                        " INNER JOIN operation AS o ON d.id = o.descriptor"
+                                                        " WHERE d.cid=? AND d.twincodeOutbound=? AND d.sequenceId<=?", conversationId, twincodeId, sequenceId]];
+
+                // Step 2: delete the annotations.
                 [transaction executeUpdate:@"DELETE FROM annotation WHERE descriptor IN "
                  " (SELECT d.id FROM descriptor AS d WHERE d.cid=? AND d.twincodeOutbound=? AND d.sequenceId<=?)", conversationId, twincodeId, sequenceId];
                 
+                // Step 3: delete the descriptors.
                 [transaction executeUpdate:@"DELETE FROM descriptor WHERE cid=? AND twincodeOutbound=? AND sequenceId<=?", conversationId, twincodeId, sequenceId];
                 if ([transaction changes] > 0) {
                     result = YES;
                 }
             }
+        }
+
+        // Last step, delete the operations associated with the deleted descriptors and return the list
+        // so that the conversation scheduler can remove them.
+        if (deletedOperations.count > 0) {
+            [transaction deleteWithList:deletedOperations table:TLDatabaseTableOperation];
         }
         [transaction commit];
     }];
@@ -1825,6 +1908,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (nonnull NSMutableArray<NSMutableSet<TLDescriptorId *> *> *)deleteMediaDescriptorsWithConversation:(nonnull id<TLConversation>)conversation beforeDate:(int64_t)beforeDate resetDate:(int64_t)resetDate {
+    DDLogVerbose(@"%@ deleteMediaDescriptorsWithConversation: %@ beforeDate: %lld resetDate: %lld", LOG_TAG, conversation, beforeDate, resetDate);
 
     __block NSMutableSet<TLDescriptorId *> *deleteList = [[NSMutableSet alloc] init];
     __block NSMutableSet<TLDescriptorId *> *peerDeleteList = [[NSMutableSet alloc] init];
@@ -1841,7 +1925,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         [query filterWhere:@"d.descriptorType >= 4 AND d.descriptorType <= 8"];
         [query appendString:@" AND (d.twincodeOutbound = "];
         [query appendString:[NSString stringWithFormat:@"%ld",ownerTwincodeId]];
-        [query appendString:@" OR d.deleteDate = 0)"];
+        [query appendString:@" OR d.peerDeleteDate = 0)"];
         
         FMResultSet *resultSet = [transaction executeWithQuery:query];
         if (!resultSet) {
@@ -1923,7 +2007,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
         FMResultSet *resultSet = [transaction executeWithQuery:query];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
             return;
         }
 
@@ -1937,13 +2021,14 @@ static const int ddLogLevel = DDLogLevelWarning;
             int64_t deleteDate = [resultSet longLongIntForColumnIndex:4];
             int64_t peerDeleteDate = [resultSet longLongIntForColumnIndex:5];
 
-            TLDescriptorId *descriptorId = [[TLDescriptorId alloc] initWithId:did twincodeOutboundId:twincodeUUID sequenceId:sequenceId];
+            // If the twincode is not known, the descriptor is removed with the NOT_DEFINED twincode.
+            TLDescriptorId *descriptorId = [[TLDescriptorId alloc] initWithId:did twincodeOutboundId:(twincodeUUID ? twincodeUUID : [TLTwincode NOT_DEFINED]) sequenceId:sequenceId];
 
             // If this is one of our descriptor, check if it is not yet marked as deleted by the peer, set the mark now.
             if (ownerTwincodeId == twincodeId) {
                 if (peerDeleteDate == 0) {
                     // Our descriptor is also deleted locally, we can remove it because the peer has deleted it.
-                    if (deleteDate != 0) {
+                    if (deleteDate != 0 || !twincodeUUID) {
                         if (!result) {
                             result = [[NSMutableSet alloc] init];
                         }
@@ -2044,13 +2129,13 @@ static const int ddLogLevel = DDLogLevelWarning;
         FMResultSet *resultSet = [database executeQuery:@"SELECT kind, value"
                                   " FROM annotation WHERE cid=? AND descriptor=? AND peerTwincodeOutbound IS NULL", cid, [NSNumber numberWithLongLong:descriptorId.id]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
             TLDescriptorAnnotationType type = [TLConversationServiceProvider toDescriptorAnnotationType:[resultSet intForColumnIndex:0]];
             if (type != TLDescriptorAnnotationTypeInvalid) {
-                int value = [resultSet intForColumnIndex:1];
+                int64_t value = [resultSet longLongIntForColumnIndex:1];
                         
                 [annotations addObject:[[TLDescriptorAnnotation alloc] initWithType:type value:value]];
             }
@@ -2087,7 +2172,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         FMResultSet *resultSet = [transaction executeQuery:@"SELECT kind, value"
                                   " FROM annotation WHERE cid=? AND descriptor=? AND peerTwincodeOutbound=?", conversationId, did, peerTwincodeId];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
             return;
         }
 
@@ -2096,7 +2181,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         while ([resultSet next]) {
             TLDescriptorAnnotationType type = [TLConversationServiceProvider toDescriptorAnnotationType:[resultSet intForColumnIndex:0]];
             if (type != TLDescriptorAnnotationTypeInvalid) {
-                NSNumber *value = [NSNumber numberWithLongLong:[resultSet intForColumnIndex:1]];
+                NSNumber *value = [NSNumber numberWithLongLong:[resultSet longLongIntForColumnIndex:1]];
                 NSNumber *key = [NSNumber numberWithInt:type];
                 TLDescriptorAnnotation *peerAnnotation = peerAnnotationsByType[key];
                         
@@ -2188,10 +2273,11 @@ static const int ddLogLevel = DDLogLevelWarning;
         modified = [transaction changes] > 0;
 
         if (!modified) {
+            NSNumber *creationDate = [NSNumber numberWithLongLong:[[NSDate date] timeIntervalSince1970] * 1000];
             if (!peerTwincodeOutbound) {
-                [transaction executeUpdate:@"INSERT OR IGNORE INTO annotation (cid, descriptor, kind, value) VALUES(?, ?, ?, ?)", conversationId, did, kind, annotationValue];
+                [transaction executeUpdate:@"INSERT OR IGNORE INTO annotation (cid, descriptor, kind, value, creationDate) VALUES(?, ?, ?, ?, ?)", conversationId, did, kind, annotationValue, creationDate];
             } else {
-                [transaction executeUpdate:@"INSERT OR IGNORE INTO annotation (cid, descriptor, kind, value, peerTwincodeOutbound) VALUES(?, ?, ?, ?, ?)", conversationId, did, kind, annotationValue, [NSNumber numberWithLongLong:peerTwincodeOutbound.databaseId.identifier]];
+                [transaction executeUpdate:@"INSERT OR IGNORE INTO annotation (cid, descriptor, kind, value, creationDate, peerTwincodeOutbound) VALUES(?, ?, ?, ?, ?, ?)", conversationId, did, kind, annotationValue, creationDate, [NSNumber numberWithLongLong:peerTwincodeOutbound.databaseId.identifier]];
             }
             modified = [transaction changes] > 0;
         }
@@ -2232,7 +2318,8 @@ static const int ddLogLevel = DDLogLevelWarning;
     NSNumber *conversationId = [NSNumber numberWithLongLong:descriptor.conversationId];
     __block BOOL modified = NO;
     [self inTransaction:^(TLTransaction *transaction) {
-        [transaction executeUpdate:@"UPDATE annotation SET value=? WHERE cid=? AND descriptor=? AND peerTwincodeOutbound IS NULL AND kind=? AND value != ?", annotationValue, conversationId, did, kind, annotationValue];
+        NSNumber *creationDate = [NSNumber numberWithLongLong:[[NSDate date] timeIntervalSince1970] * 1000];
+        [transaction executeUpdate:@"UPDATE annotation SET value=?, creationDate=? WHERE cid=? AND descriptor=? AND peerTwincodeOutbound IS NULL AND kind=? AND value != ?", annotationValue, creationDate, conversationId, did, kind, annotationValue];
         modified = [transaction changes] > 0;
         if (!modified) {
             // Try to delete the annotation if it has the specified value.
@@ -2242,7 +2329,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                 
         // Deletion failed, the annotation does not exist and must be inserted.
         if (!modified) {
-            [transaction executeUpdate:@"INSERT OR IGNORE INTO annotation (cid, descriptor, kind, value) VALUES(?, ?, ?, ?)", conversationId, did, kind, annotationValue];
+            [transaction executeUpdate:@"INSERT OR IGNORE INTO annotation (cid, descriptor, kind, value, creationDate) VALUES(?, ?, ?, ?, ?)", conversationId, did, kind, annotationValue, creationDate];
             modified = [transaction changes] > 0;
         }
         [transaction commit];
@@ -2277,7 +2364,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         }
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -2314,7 +2401,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                               " FROM annotation AS a LEFT JOIN twincodeOutbound AS t ON a.peerTwincodeOutbound = t.id"
                               " WHERE cid=? AND descriptor=?", conversationId, did];
     if (!resultSet) {
-        [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+        [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
         return;
     }
     
@@ -2397,119 +2484,13 @@ static const int ddLogLevel = DDLogLevelWarning;
             
         FMResultSet *resultSet = [database executeQuery:query, param];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
 
         while ([resultSet next]) {
             int64_t operationId = [resultSet longLongIntForColumnIndex:0];
-            int64_t creationDate = [resultSet longLongIntForColumnIndex:1];
-            int64_t cid = [resultSet longLongIntForColumnIndex:2];
-            int type = [resultSet intForColumnIndex:3];
-            int64_t descriptorId = [resultSet longLongIntForColumnIndex:4];
-            int64_t chunkStart = [resultSet longLongIntForColumnIndex:5];
-            int64_t groupId = [resultSet longLongIntForColumnIndex:7];
-            TLDatabaseIdentifier *conversationId = [[TLDatabaseIdentifier alloc] initWithIdentifier:cid factory:(groupId > 0 ? self.groupConversationFactory : self.conversationFactory)];
-            TLConversationServiceOperation *operation;
-            @try {
-                switch (type) {
-                    case 0:
-                        operation = [[TLResetConversationOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 1:
-                        operation = [[TLSynchronizeConversationOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate];
-                        break;
-                        
-                    case 2:
-                        operation = [[TLPushObjectOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 4:
-                        operation = [[TLPushFileOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId chunkStart:chunkStart];
-                        break;
-                        
-                    case 5:
-                        operation = [[TLUpdateDescriptorTimestampOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 6:
-                        operation = [[TLGroupInviteOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInviteGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 7:
-                        operation = [[TLGroupInviteOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeWithdrawInviteGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 8:
-                        operation = [[TLGroupJoinOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeJoinGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 9:
-                        operation = [[TLGroupLeaveOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeLeaveGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 10:
-                        operation = [[TLGroupUpdateOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeUpdateGroupMember conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 11:
-                        operation = [[TLPushGeolocationOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 12:
-                        operation = [[TLPushTwincodeOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 14:
-                        operation = [[TLUpdateAnnotationsOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 15: // Added 2024-09-09
-                        operation = [[TLGroupJoinOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeJoinGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 16:
-                        operation = [[TLGroupLeaveOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeLeaveGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 17:
-                        operation = [[TLGroupJoinOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeAddMember conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                        
-                    case 18: // Added 2025-05-21
-                        operation = [[TLUpdateDescriptorOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-              
-                    case 19: // Added 2026-03-30
-                        operation = [[TLPushPollOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-
-                    case 20: // Added 2026-04-09
-                        operation = [[TLGroupJoinOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeRosterRemove conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
-                        break;
-                    
-                    case 21: // Added 2026-07-10
-                        operation = [[TLPushContactShareOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypePushContactShare conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 22: // Added 2026-07-10
-                        operation = [[TLAnswerContactShareOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeAnswerContactShare conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
-                        break;
-                        
-                    case 3:  // Transient operation should never be saved!
-                    case 13: // Push command
-                    default:
-                        operation = nil;
-                        break;
-                }
-            } @catch (NSException *exception) {
-                NSData *content = [resultSet dataForColumnIndex:6];
-                int contentLength = content ? content.length : -1;
-
-                TL_ASSERTION(self.twinlife, [TLTwinlifeAssertPoint CONVERSATION_OPERATION_ERROR], [TLAssertValue initWithNumber:type], [TLAssertValue initWithLength:contentLength], nil);
-                operation = nil;
-            }
+            TLConversationServiceOperation *operation = [self loadOperationWithId:operationId resultSet:resultSet];
             if (operation) {
                 [operations addObject:operation];
             } else {
@@ -2529,6 +2510,106 @@ static const int ddLogLevel = DDLogLevelWarning;
         }];
     }
     return operations;
+}
+
+- (nullable TLConversationServiceOperation *)loadOperationWithId:(int64_t)operationId resultSet:(nonnull FMResultSet *)resultSet {
+    DDLogVerbose(@"%@ loadOperationWithId: %lld resultSet: %@", LOG_TAG, operationId, resultSet);
+
+    int64_t creationDate = [resultSet longLongIntForColumnIndex:1];
+    int64_t cid = [resultSet longLongIntForColumnIndex:2];
+    int type = [resultSet intForColumnIndex:3];
+    int64_t descriptorId = [resultSet longLongIntForColumnIndex:4];
+    int64_t chunkStart = [resultSet longLongIntForColumnIndex:5];
+    int64_t groupId = [resultSet longLongIntForColumnIndex:7];
+    TLDatabaseIdentifier *conversationId = [[TLDatabaseIdentifier alloc] initWithIdentifier:cid factory:(groupId > 0 ? self.groupConversationFactory : self.conversationFactory)];
+    @try {
+        switch (type) {
+            case 0:
+                return [[TLResetConversationOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 1:
+                return [[TLSynchronizeConversationOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate];
+                
+            case 2:
+                return [[TLPushObjectOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                
+            case 4:
+                return [[TLPushFileOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId chunkStart:chunkStart];
+                
+            case 5:
+                return [[TLUpdateDescriptorTimestampOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 6:
+                return [[TLGroupInviteOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInviteGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                
+            case 7:
+                return [[TLGroupInviteOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeWithdrawInviteGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                
+            case 8:
+                return [[TLGroupJoinOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeJoinGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 9:
+                return [[TLGroupLeaveOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeLeaveGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 10:
+                return [[TLGroupUpdateOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeUpdateGroupMember conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 11:
+                return [[TLPushGeolocationOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                
+            case 12:
+                return [[TLPushTwincodeOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                
+            case 14:
+                return [[TLUpdateAnnotationsOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                
+            case 15: // Added 2024-09-09
+                return [[TLGroupJoinOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeJoinGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 16:
+                return [[TLGroupLeaveOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeLeaveGroup conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 17:
+                return [[TLGroupJoinOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeAddMember conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+                
+            case 18: // Added 2025-05-21
+                return [[TLUpdateDescriptorOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+      
+            case 19: // Added 2026-03-30
+                return [[TLPushPollOperation alloc] initWithId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+
+            case 20: // Added 2026-04-09
+                return [[TLGroupLeaveOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeInvokeRosterRemove conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+            
+            case 21: // Added 2026-07-10
+                return [[TLPushContactShareOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypePushContactShare conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                
+            case 22: // Added 2026-07-10
+                return [[TLAnswerContactShareOperation alloc] initWithId:operationId type:TLConversationServiceOperationTypeAnswerContactShare conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+                break;
+                
+            case 3:  // Transient operation should never be saved!
+            case 13: // Push command
+                return nil;
+
+            default:
+                break;
+        }
+        for (id<TLConversationObjectFactory> conversationFactory in self.conversationObjectFactories) {
+            TLConversationServiceOperation *operation = [conversationFactory createOperationWithCode:type operationId:operationId conversationId:conversationId creationDate:creationDate descriptorId:descriptorId content:[resultSet dataForColumnIndex:6]];
+            if (operation) {
+                return operation;
+            }
+        }
+        return nil;
+
+    } @catch (NSException *exception) {
+        NSData *content = [resultSet dataForColumnIndex:6];
+        NSUInteger contentLength = content ? content.length : -1;
+
+        TL_ASSERTION(self.conversationObserver, [TLTwinlifeAssertPoint CONVERSATION_OPERATION_ERROR], [TLAssertValue initWithNumber:type], [TLAssertValue initWithLength:contentLength], nil);
+        return nil;
+    }
 }
 
 - (void)storeOperation:(nonnull TLConversationServiceOperation *)operation {
@@ -2566,15 +2647,15 @@ static const int ddLogLevel = DDLogLevelWarning;
     long databaseId = [transaction allocateIdWithTable:TLDatabaseTableOperation];
     NSObject *newContent = [TLDatabaseService toObjectWithData:[operation serialize]];
     NSObject *descriptor = [NSNumber numberWithLongLong:operation.descriptor];
-    int operationType = [TLConversationServiceProvider fromOperationType:operation.type];
+    int operationCode = [operation operationCode];
     NSNumber *chunkStart;
-    if (operationType == TLConversationServiceOperationTypePushFile) {
-        chunkStart = [NSNumber numberWithLongLong:-1];
+    if ([operation isKindOfClass:[TLPushFileOperation class]]) {
+        chunkStart = [NSNumber numberWithLongLong:((TLPushFileOperation *)operation).chunkStart];
     } else {
         chunkStart = [NSNumber numberWithLongLong:0];
     }
     [transaction executeUpdate:@"INSERT INTO operation (id, cid, creationDate,"
-     " type, descriptor, chunkStart, content) VALUES(?, ?, ?, ?, ?, ?, ?)", [NSNumber numberWithLong:databaseId], [operation.conversationId identifierNumber], [NSNumber numberWithLongLong:operation.timestamp], [NSNumber numberWithInt:operationType], descriptor, chunkStart, newContent];
+     " type, descriptor, chunkStart, content) VALUES(?, ?, ?, ?, ?, ?, ?)", [NSNumber numberWithLong:databaseId], [operation.conversationId identifierNumber], [NSNumber numberWithLongLong:operation.timestamp], [NSNumber numberWithInt:operationCode], descriptor, chunkStart, newContent];
     operation.id = databaseId;
 }
 
@@ -2643,6 +2724,9 @@ static const int ddLogLevel = DDLogLevelWarning;
             
         case TLDescriptorTypeContactShareDescriptor:
             return 15;
+
+        case TLDescriptorTypePluginDescriptor: // Added 2026-10-06
+            return 16;
     }
     
     return 0;
@@ -2702,60 +2786,6 @@ static const int ddLogLevel = DDLogLevelWarning;
             return TLDescriptorAnnotationTypeError;
     }
     return TLDescriptorAnnotationTypeInvalid;
-}
-
-+ (int)fromOperationType:(TLConversationServiceOperationType)type {
-
-    // Use a fix mapping to make sure we don't rely on the Enum order.
-    switch (type) {
-        case TLConversationServiceOperationTypeResetConversation:
-            return 0;
-        case TLConversationServiceOperationTypeSynchronizeConversation:
-            return 1;
-        case TLConversationServiceOperationTypePushObject:
-            return 2;
-        case TLConversationServiceOperationTypePushTransientObject:
-            return 3;
-        case TLConversationServiceOperationTypePushFile:
-            return 4;
-        case TLConversationServiceOperationTypeUpdateDescriptorTimestamp:
-            return 5;
-        case TLConversationServiceOperationTypeInviteGroup:
-            return 6;
-        case TLConversationServiceOperationTypeWithdrawInviteGroup:
-            return 7;
-        case TLConversationServiceOperationTypeJoinGroup:
-            return 8;
-        case TLConversationServiceOperationTypeLeaveGroup:
-            return 9;
-        case TLConversationServiceOperationTypeUpdateGroupMember:
-            return 10;
-        case TLConversationServiceOperationTypePushGeolocation:
-            return 11;
-        case TLConversationServiceOperationTypePushTwincode:
-            return 12;
-        case TLConversationServiceOperationTypePushCommand:
-            return 13;
-        case TLConversationServiceOperationTypeUpdateAnnotations:
-            return 14;
-        case TLConversationServiceOperationTypeInvokeJoinGroup: // Added 2024-09-09
-            return 15;
-        case TLConversationServiceOperationTypeInvokeLeaveGroup:
-            return 16;
-        case TLConversationServiceOperationTypeInvokeAddMember:
-            return 17;
-        case TLConversationServiceOperationTypeUpdateObject: // Added 2025-05-21
-            return 18;
-        case TLConversationServiceOperationTypePushPoll:
-            return 19;
-        case TLConversationServiceOperationTypeInvokeRosterRemove: // Added 2026-04-09
-            return 20;
-        case TLConversationServiceOperationTypePushContactShare: // Added 2026-07-10
-            return 21;
-        case TLConversationServiceOperationTypeAnswerContactShare: // Added 2026-07-10
-            return 22;
-    }
-    return 0;
 }
 
 + (BOOL)isAnnotationFromPeerWithType:(TLDescriptorAnnotationType)type {

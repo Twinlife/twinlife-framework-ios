@@ -8,6 +8,7 @@
 
 #import "TLBinaryEncoder.h"
 #import "TLBinaryDecoder.h"
+#import "TLBackupSnapshot.h"
 
 @interface TLBackupVerifyResult : NSObject
 
@@ -50,7 +51,7 @@
 
 - (nonnull instancetype)initWithRestorers:(nonnull NSDictionary<NSNumber *, TLRestorer<ObjectType> *> *)restorers;
 
-- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder;
+- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder snapshot:(nonnull TLBackupSnapshot *)snapshot;
 
 - (nullable ObjectType)restoreWithBinaryDecoder:(nonnull TLBinaryDecoder *)decoder inPlace:(BOOL)inPlace;
 

@@ -22,6 +22,11 @@ typedef enum {
 #define TL_TWINCODE_CAPABILITIES @"capabilities"
 #define TL_ROSTER_ID             @"rosterId"
 
+// Maximum number of twincodes to refresh at once.
+#define TL_TWINCODE_MAX_REFRESH_TWINCODES 20
+#define TL_TWINCODE_MAX_TWINCODES         (256 * 1024)
+#define TL_TWINCODE_MAX_ATTRIBUTE_COUNT   64 // Must be <= TL_MAX_ATTRIBUTE_COUNT
+
 typedef NS_ENUM(NSUInteger, TLTrustMethod) {
     TLTrustMethodNone,              // No public key or not trusted.
     TLTrustMethodOwner,             // We are owner of the public key.

@@ -162,4 +162,7 @@
 
 - (void)getInvitationCodeWithCode:(nonnull NSString *)code withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLTwincodeOutbound *_Nullable twincodeOutbound, NSString *_Nullable publicKey))block;
 
+/// Delete the invitation code on the server.
+- (void)deleteInvitationCodeWithCode:(nonnull NSString *)code withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode))block;
+
 @end

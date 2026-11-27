@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -258,10 +258,10 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 
-- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder {
+- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder snapshot:(nonnull TLBackupSnapshot *)snapshot {
     DDLogVerbose(@"%@ backupWithBinaryEncoder: %@", LOG_TAG, encoder);
 
-    NSArray<TLTwincodeOutbound *> *localTwincodes = [self.twincodeOutboundService getLocalTwincodes];
+    NSArray<TLTwincodeOutbound *> *localTwincodes = [snapshot getTwincodeOutbounds];
     
     for (TLTwincodeOutbound *twincodeOutbound in localTwincodes) {
         [encoder writeUUID:TL_TWINCODE_OUTBOUND_BACKUP_SCHEMA_ID];
@@ -277,8 +277,10 @@ static const int ddLogLevel = DDLogLevelWarning;
             if ([twincodeOutbound.avatarId isKindOfClass:TLExportedImageId.class]) {
                 [avatarAttribute addObject:[[TLAttributeNameImageIdValue alloc] initWithName:TL_TWINCODE_AVATAR_ID imageId:(TLExportedImageId *)twincodeOutbound.avatarId]];
             } else {
-                TLImageInfo *imageInfo = [self.twincodeOutboundService.twinlife.imageService getImageInfoWithImageId:twincodeOutbound.avatarId];
-                [avatarAttribute addObject:[[TLAttributeNameUUIDValue alloc] initWithName:TL_TWINCODE_AVATAR_ID uuidValue:imageInfo.publicId]];
+                TLImageInfo *imageInfo = [snapshot getImageInfoWithImageId:twincodeOutbound.avatarId];
+                if (imageInfo && imageInfo.publicId) {
+                    [avatarAttribute addObject:[[TLAttributeNameUUIDValue alloc] initWithName:TL_TWINCODE_AVATAR_ID uuidValue:imageInfo.publicId]];
+                }
             }
         }
         
@@ -286,7 +288,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         
         [encoder writeInt:twincodeOutbound.flags];
         
-        TLRawKeyInfo *rawKeyInfo = [self.cryptoService getRawTwincodeKeyWithTwincode:twincodeOutbound];
+        TLRawKeyInfo *rawKeyInfo = [snapshot getRawKeyInfoWithTwincode:twincodeOutbound];
         
         if (!rawKeyInfo) {
             [encoder writeBoolean:NO];

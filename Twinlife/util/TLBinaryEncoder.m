@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2024 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -10,6 +10,7 @@
 #import <CocoaLumberjack.h>
 
 #import "TLBinaryEncoder.h"
+#import "TLBinaryDecoder.h"
 #import "TLAttributeNameValue.h"
 #import "TLImageService.h"
 
@@ -143,6 +144,15 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self.data appendBytes:_buffer length:length];
 }
 
+- (void)writeLength:(int32_t)value max:(int32_t)max {
+    DDLogVerbose(@"%@ writeLength: %d max: %d", LOG_TAG, value, max);
+
+    if (value < 0 || value > max) {
+        @throw [NSException exceptionWithName:@"TLEncoderException" reason:@"invalid length" userInfo:nil];
+    }
+    [self writeInt:value];
+}
+
 - (void)writeLong:(int64_t)value {
     DDLogVerbose(@"%@ writeLong: %lld", LOG_TAG, value);
     
@@ -241,6 +251,9 @@ static const int ddLogLevel = DDLogLevelWarning;
     }
     NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
     int length = (int)data.length;
+    if (length > TL_MAX_STRING_LENGTH) {
+        @throw [NSException exceptionWithName:@"TLEncoderException" reason:nil userInfo:nil];
+    }
     [self writeInt:length];
     [self writeFixedWithData:data start:0 length:length];
 }
@@ -281,6 +294,9 @@ static const int ddLogLevel = DDLogLevelWarning;
     if (length == 0) {
         [self writeZero];
         return;
+    }
+    if (length > TL_MAX_DATA_LENGTH) {
+        @throw [NSException exceptionWithName:@"TLEncoderException" reason:nil userInfo:nil];
     }
     [self writeInt:length];
     [self writeFixedWithData:data start:start length:length];
@@ -327,6 +343,9 @@ static const int ddLogLevel = DDLogLevelWarning;
     if (!attributes) {
         [self writeZero];
         return;
+    }
+    if (attributes.count > TL_MAX_ATTRIBUTE_COUNT) {
+        @throw [NSException exceptionWithName:@"TLEncoderException" reason:nil userInfo:nil];
     }
 
     [self writeInt:(int)attributes.count];

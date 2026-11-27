@@ -261,10 +261,10 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 
-- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder {
+- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder snapshot:(nonnull TLBackupSnapshot *)snapshot {
     DDLogVerbose(@"%@ backupWithBinaryEncoder: %@", LOG_TAG, encoder);
 
-    NSArray<TLTwincodeInbound *> *localTwincodes = [self.twincodeInboundService getLocalTwincodes];
+    NSArray<TLTwincodeInbound *> *localTwincodes = [snapshot getTwincodeInbounds];
     
     for (TLTwincodeInbound *twincodeInbound in localTwincodes) {
         if (!twincodeInbound.twincodeOutbound) {

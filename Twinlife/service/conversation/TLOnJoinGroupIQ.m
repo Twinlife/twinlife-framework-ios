@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024 twinlife SA.
+ *  Copyright (c) 2024-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -8,6 +8,7 @@
 
 #import "TLOnJoinGroupIQ.h"
 #import "TLSerializerFactory.h"
+#import "TLSecureRosterService.h"
 
 #import "TLDecoder.h"
 #import "TLEncoder.h"
@@ -100,7 +101,7 @@
         if (onJoinGroupIQ.members == nil) {
             [encoder writeInt:0];
         } else {
-            [encoder writeInt:(int)onJoinGroupIQ.members.count];
+            [encoder writeLength:(int)onJoinGroupIQ.members.count max:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
             for (TLOnJoinGroupMemberInfo *memberInfo in onJoinGroupIQ.members) {
                 [encoder writeUUID:memberInfo.memberTwincodeId];
                 [encoder writeLong:memberInfo.permissions];
@@ -130,7 +131,7 @@
         secretKey = [decoder readOptionalData];
         inviterSalt = [decoder readOptionalString];
         inviterSignature = [decoder readOptionalString];
-        int count = [decoder readInt];
+        int count = [decoder readLength:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
         if (count > 0) {
             members = [[NSMutableArray alloc] initWithCapacity:count];
             while (count > 0) {

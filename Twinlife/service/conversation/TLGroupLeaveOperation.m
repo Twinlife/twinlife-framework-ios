@@ -47,16 +47,10 @@ static const int ddLogLevel = DDLogLevelWarning;
     
     NSUUID *groupTwincodeId = nil;
     NSUUID *memberTwincodeId = nil;
-    if (self) {
-        if (content) {
-            TLBinaryDecoder *decoder = [[TLBinaryDecoder alloc] initWithData:content];
-            
-            int schemaVersion = [decoder readInt];
-            if (schemaVersion <= GROUP_OPERATION_SCHEMA_VERSION_2) {
-                groupTwincodeId = [decoder readUUID];
-                memberTwincodeId = [decoder readUUID];
-            }
-        }
+    TLGroupOperationContent *operationContent = [TLGroupOperation deserializeOperation:content];
+    if (operationContent) {
+        groupTwincodeId = operationContent.groupTwincodeId;
+        memberTwincodeId = operationContent.memberTwincodeId;
     }
 
     return [super initWithId:id type:type conversationId:conversationId creationDate:creationDate descriptorId:descriptorId groupTwincodeId:groupTwincodeId memberTwincodeId:memberTwincodeId];
@@ -85,6 +79,9 @@ static const int ddLogLevel = DDLogLevelWarning;
     TLGroupConversationImpl *group = conversation.groupConversation;
     if (group && [group state] == TLGroupConversationStateJoined && [self.memberTwincodeId isEqual:group.twincodeOutboundId]) {
         return TLBaseServiceErrorCodeExpired;
+    }
+    if (!self.groupTwincodeId || !self.memberTwincodeId) {
+        return TLBaseServiceErrorCodeBadRequest;
     }
 
     int64_t requestId = [TLTwinlife newRequestId];

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2017-2025 twinlife SA.
+ *  Copyright (c) 2017-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -14,8 +14,8 @@
 #import "TLUpdateDescriptorTimestampOperation.h"
 #import "TLUpdateTimestampIQ.h"
 #import "TLTwinlifeImpl.h"
-#import "TLBinaryDecoder.h"
-#import "TLBinaryEncoder.h"
+#import "TLBinaryCompactDecoder.h"
+#import "TLBinaryCompactEncoder.h"
 #import "TLTwincode.h"
 
 #if 0
@@ -94,7 +94,7 @@ static const int UPDATE_DESCRIPTOR_TIMESTAMP_OPERATION_SCHEMA_VERSION = 1;
 + (nullable NSData *)serializeOperation:(TLUpdateDescriptorTimestampType)timestampType timestamp:(int64_t)timestamp descriptorId:(nonnull TLDescriptorId *)descriptorId {
 
     NSMutableData *content = [[NSMutableData alloc] initWithCapacity:SERIALIZER_BUFFER_DEFAULT_SIZE];
-    TLBinaryEncoder *encoder = [[TLBinaryEncoder alloc] initWithData:content];
+    TLBinaryEncoder *encoder = [[TLBinaryCompactEncoder alloc] initWithData:content];
 
     [encoder writeInt:UPDATE_DESCRIPTOR_TIMESTAMP_OPERATION_SCHEMA_VERSION];
     switch (timestampType) {
@@ -141,8 +141,9 @@ static const int UPDATE_DESCRIPTOR_TIMESTAMP_OPERATION_SCHEMA_VERSION = 1;
     if (self) {
         int64_t sequenceId = 0;
         NSUUID *twincodeOutbound = [TLTwincode NOT_DEFINED];
+        _descriptorTimestamp = creationDate;
         if (content) {
-            TLBinaryDecoder *decoder = [[TLBinaryDecoder alloc] initWithData:content];
+            TLBinaryDecoder *decoder = [[TLBinaryCompactDecoder alloc] initWithData:content];
             
             int schemaVersion = [decoder readInt];
             if (schemaVersion == UPDATE_DESCRIPTOR_TIMESTAMP_OPERATION_SCHEMA_VERSION) {
@@ -157,7 +158,8 @@ static const int UPDATE_DESCRIPTOR_TIMESTAMP_OPERATION_SCHEMA_VERSION = 1;
                         _timestampType = TLUpdateDescriptorTimestampTypePeerDelete;
                         break;
                 }
-                twincodeOutbound = [decoder readUUID];
+                // Before 2026/11, the content was serialized with the non compact encoder and we must still accept it.
+                twincodeOutbound = [decoder isLegacyUUID] ? [decoder readLegacyUUID] : [decoder readUUID];
                 sequenceId = [decoder readLong];
                 _descriptorTimestamp = [decoder readLong];
             }
@@ -169,7 +171,7 @@ static const int UPDATE_DESCRIPTOR_TIMESTAMP_OPERATION_SCHEMA_VERSION = 1;
 
 - (nullable NSData *)serialize {
     
-    return [TLUpdateDescriptorTimestampOperation serializeOperation:self.timestampType timestamp:self.timestamp descriptorId:self.updateDescriptorId];
+    return [TLUpdateDescriptorTimestampOperation serializeOperation:self.timestampType timestamp:self.descriptorTimestamp descriptorId:self.updateDescriptorId];
 }
 
 - (TLBaseServiceErrorCode)executeWithConnection:(nonnull TLConversationConnection *)connection {
@@ -186,7 +188,7 @@ static const int UPDATE_DESCRIPTOR_TIMESTAMP_OPERATION_SCHEMA_VERSION = 1;
         int majorVersion = [connection getMaxPeerMajorVersion];
         int minorVersion = [connection getMaxPeerMinorVersionWithMajorVersion:majorVersion];
         
-        TLUpdateDescriptorTimestampIQ *updateDescriptorTimestampIQ = [[TLUpdateDescriptorTimestampIQ alloc] initWithFrom:connection.from to:connection.to requestId:requestId majorVersion:majorVersion minorVersion:minorVersion timestampType:self.timestampType descriptorId:self.updateDescriptorId timestamp:self.timestamp];
+        TLUpdateDescriptorTimestampIQ *updateDescriptorTimestampIQ = [[TLUpdateDescriptorTimestampIQ alloc] initWithFrom:connection.from to:connection.to requestId:requestId majorVersion:majorVersion minorVersion:minorVersion timestampType:self.timestampType descriptorId:self.updateDescriptorId timestamp:self.descriptorTimestamp];
         
         NSMutableData *data = [[NSMutableData alloc] initWithCapacity:SERIALIZER_BUFFER_DEFAULT_SIZE];
         TLBinaryEncoder *binaryEncoder = [[TLBinaryEncoder alloc] initWithData:data];

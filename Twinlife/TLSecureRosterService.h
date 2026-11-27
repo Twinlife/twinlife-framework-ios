@@ -32,7 +32,10 @@ FOUNDATION_EXPORT const int TLSecureRosterServiceAllowEmptyKey;
 
 - (nonnull instancetype)initWithId:(nonnull NSUUID *)rosterId schemaId:(nonnull NSUUID *)schemaId;
 
-- (nonnull instancetype)initWithValue:(nonnull NSString *)value;
+/// Create the roster id from its "id:schemaId" string representation.
+/// @param value the string representation.
+/// @return the roster id or nil if the string is invalid.
++ (nullable instancetype)createWithValue:(nullable NSString *)value;
 
 @end
 
@@ -115,6 +118,9 @@ FOUNDATION_EXPORT const int TLSecureRosterServiceAllowEmptyKey;
 // Interface: TLSecureRoster
 //
 
+// Hard limit to protect the implementation (real limit is far below that number).
+#define TL_SECURE_ROSTER_MAX_MEMBER_COUNT 4096
+
 @interface TLSecureRoster : NSObject
 
 @property (readonly, nonnull) TLRosterId *rosterId;
@@ -182,10 +188,15 @@ FOUNDATION_EXPORT const int TLSecureRosterServiceAllowEmptyKey;
 /// This operation is accepted if:
 /// - the device has created the secure roster,
 /// - the device is member of the secure roster.
+/// When we list only the secure roster members after a given creation timestamp, the public
+/// keys used to sign these members are always returned so that we can verify their signatures.
+/// It means we can return more members than the expected creation timestamp filter.
+///
 /// @param rosterId the secure roster ID and roster schema ID.
+/// @param signingTwincode the root twincode representing the root signing key.
 /// @param afterCreationTime list only secure roster members created after the given timestamp.
 /// @param complete the completion handler executed when the operation completes.
-- (void)listRosterWithRosterId:(nonnull TLRosterId *)rosterId
+- (void)listRosterWithRosterId:(nonnull TLRosterId *)rosterId signingTwincode:(nonnull TLTwincodeOutbound *)signingTwincode
                      afterCreationTime:(int64_t)afterCreationTime
                              complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys))complete;
 

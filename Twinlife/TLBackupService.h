@@ -29,10 +29,12 @@ typedef enum {
     TLRestoreStateGetAllTwincodes,
     TLRestoreStateCheckConsistency,
     TLRestoreStateWaitConfirm,
-    TLRestoreStateCommit,
-    TLRestoreStateTerminated,
+    TLRestoreStateServerCommit,
+    // The server has committed the restore, the images and the database are being committed on the device.
+    TLRestoreStateLocalCommit,
+    TLRestoreStateSyncingObjects,
     TLRestoreStateCancel,
-    TLRestoreStateSyncingObjects
+    TLRestoreStateTerminated
 } TLRestoreState;
 
 typedef enum {
@@ -47,6 +49,7 @@ typedef enum {
     TLBackupServiceErrorCodeInvalidFile,
     TLBackupServiceErrorCodeSyncFailed,
     TLBackupServiceErrorCodeDifferentAccount,
+    TLBackupServiceErrorCodeEmptyDatabase,
     TLBackupServiceErrorCodeSuccess
 } TLBackupServiceErrorCode;
 
@@ -96,6 +99,8 @@ typedef enum {
 @interface TLBackupService : TLBaseService
 
 + (nonnull NSString *)VERSION;
+
++ (BOOL)isCancelableWithRestoreState:(TLRestoreState)restoreState;
 
 - (void)backupWithPassword:(nonnull NSData *)password supportedSchemaIds:(nonnull NSArray<NSUUID *> *)supportedSchemaIds;
 

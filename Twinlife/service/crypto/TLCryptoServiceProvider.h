@@ -4,6 +4,7 @@
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #include "TLDatabaseServiceProvider.h"
@@ -39,7 +40,7 @@
 
 @interface TLCryptoServiceProvider : TLDatabaseServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLCryptoService *)service database:(nonnull TLDatabaseService *)database;
+- (nonnull instancetype)initWithObserver:(nonnull id<TLDatabaseServiceObserver>)observer database:(nonnull TLDatabaseService *)database;
 
 - (nullable TLTwincodeKeyInfo *)loadPeerEncryptionKeyWithTwincodeId:(nonnull NSUUID *)twincodeId;
 

@@ -5,6 +5,7 @@
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import <CocoaLumberjack.h>
@@ -46,13 +47,16 @@ static const int ddLogLevel = DDLogLevelWarning;
  *                     uploadRemain1 INTEGER, uploadRemain2 INTEGER, thumbnail BLOB);
  */
 
+// SQL condition matching the images that are not ours: REMOTE (3), MISSING (4), NEED_FETCH (5 or NULL).
+#define REMOTE_FLAGS_CONDITION @"(flags IS NULL OR flags=3 OR flags=4 OR flags=5)"
+
 //
 // Interface: TLImageServiceProvider ()
 //
 
 @interface TLImageServiceProvider ()
 
-@property (readonly, nonnull) TLImageService *imageService;
+@property (readonly, nonnull) id<TLImageServiceProviderObserver> imageObserver;
 
 @end
 
@@ -123,12 +127,12 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLImageServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLImageService *)service database:(nonnull TLDatabaseService *)database {
-    DDLogVerbose(@"%@: initWithService: %@", LOG_TAG, service);
+- (nonnull instancetype)initWithObserver:(nonnull id<TLImageServiceProviderObserver>)observer database:(nonnull TLDatabaseService *)database {
+    DDLogVerbose(@"%@: initWithObserver: %@", LOG_TAG, observer);
     
-    self = [super initWithService:service database:database sqlCreate:IMAGE_CREATE_TABLE table:TLDatabaseTableImage];
+    self = [super initWithObserver:observer database:database sqlCreate:IMAGE_CREATE_TABLE table:TLDatabaseTableImage];
     if (self) {
-        _imageService = service;
+        _imageObserver = observer;
     }
     return self;
 }
@@ -164,33 +168,47 @@ static const int ddLogLevel = DDLogLevelWarning;
     DDLogVerbose(@"%@ createImageWithImageId: %@ locale: %d remain1Size: %lld remain2Size: %lld", LOG_TAG, imageId, locale, remain1Size, remain2Size);
 
     __block TLExportedImageId *result = nil;
-    [self inTransaction:^(TLTransaction *transaction) {
+    TLBaseServiceErrorCode errorCode = [self inTransaction:^(TLTransaction *transaction) {
         int64_t localId = [transaction allocateIdWithTable:TLDatabaseTableImage];
         int64_t creationDate = [[NSDate date] timeIntervalSince1970] * 1000;
         [transaction executeUpdate:@"INSERT INTO image (id, uuid, creationDate, flags, uploadRemain1, uploadRemain2, thumbnail, imageSHAs) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", [NSNumber numberWithLongLong:localId], [TLDatabaseService toObjectWithUUID:imageId], [NSNumber numberWithLongLong:creationDate], [self fromImageStatusType:locale ? TLImageStatusTypeLocale : TLImageStatusTypeOwner], [NSNumber numberWithLongLong:remain1Size], [NSNumber numberWithLongLong:remain2Size], thumbnail, imageShas];
         [transaction commit];
         result = [[TLExportedImageId alloc] initWithPublicId:imageId localId:localId];
     }];
-    return result;
+    return errorCode == TLBaseServiceErrorCodeSuccess ? result : nil;
 }
 
 - (BOOL)importImageWithImageId:(nonnull TLImageId *)imageId status:(TLImageStatusType)status thumbnail:(nonnull NSData *)thumbnail imageSha:(nonnull NSData *)imageSha {
     DDLogVerbose(@"%@ importImageWithImageId: %@ status: %d", LOG_TAG, imageId, status);
 
     __block BOOL result = NO;
-    [self inTransaction:^(TLTransaction *transaction) {
-        [transaction executeUpdate:@"UPDATE image SET flags=?, thumbnail=?, imageSHAs=? WHERE id=?", [self fromImageStatusType:status], thumbnail, imageSha, [NSNumber numberWithLongLong:imageId.localId]];
+    TLBaseServiceErrorCode errorCode = [self inTransaction:^(TLTransaction *transaction) {
+        NSNumber *localId = [NSNumber numberWithLongLong:imageId.localId];
+        [transaction executeUpdate:@"UPDATE image SET thumbnail=?, imageSHAs=? WHERE id=?", thumbnail, imageSha, localId];
+        result = [transaction changes] > 0;
+
+        // The status is changed only for a remote image: an image we own keeps its OWNER status
+        // so that it is still deleted on the server when it is removed.
+        [transaction executeUpdate:@"UPDATE image SET flags=? WHERE id=? AND " REMOTE_FLAGS_CONDITION, [self fromImageStatusType:status], localId];
         [transaction commit];
-        result = YES;
     }];
-    return result;
+    return result && errorCode == TLBaseServiceErrorCodeSuccess;
+}
+
+- (void)setRemoteImageStatusWithImageId:(nonnull TLImageId *)imageId status:(TLImageStatusType)status {
+    DDLogVerbose(@"%@ setRemoteImageStatusWithImageId: %@ status: %d", LOG_TAG, imageId, status);
+
+    [self inTransaction:^(TLTransaction *transaction) {
+        [transaction executeUpdate:@"UPDATE image SET flags=? WHERE id=? AND " REMOTE_FLAGS_CONDITION, [self fromImageStatusType:status], [NSNumber numberWithLongLong:imageId.localId]];
+        [transaction commit];
+    }];
 }
 
 - (nullable TLExportedImageId *)copyImageWithImageId:(nonnull NSUUID *)imageId copiedFromImageId:(nonnull TLImageId *)copiedFromImageId {
     DDLogVerbose(@"%@ copyImageWithImageId: %@ copiedFromImageId: %@", LOG_TAG, imageId, copiedFromImageId);
 
     __block TLExportedImageId *result = nil;
-    [self inTransaction:^(TLTransaction *transaction) {
+    TLBaseServiceErrorCode errorCode = [self inTransaction:^(TLTransaction *transaction) {
         // If the copiedImageId is itself a copy of an image, get the id of the original image.
         // Note: we assume that in that case, it is the real original and not another copy.
         long copiedId = [transaction longForQuery:@"SELECT img.copiedFrom FROM image AS img WHERE img.id=?",
@@ -203,7 +221,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         [transaction commit];
         result = [[TLExportedImageId alloc] initWithPublicId:imageId localId:localId];
     }];
-    return result;
+    return errorCode == TLBaseServiceErrorCodeSuccess ? result : nil;
 }
 
 - (nullable TLImageInfo *)loadImageWithImageId:(nonnull TLImageId *)imageId {
@@ -214,14 +232,14 @@ static const int ddLogLevel = DDLogLevelWarning;
     // we should not have this situation very often but we must be ready for it.
     __block TLImageInfo *result = nil;
     [self inDatabase:^(FMDatabase *database) {
-        FMResultSet *resultSet = [database executeQuery:@"SELECT img.uuid, img.flags, img.thumbnail,"
+        FMResultSet *resultSet = [database executeQuery:@"SELECT img.uuid, img.flags, img.thumbnail, img.copiedFrom,"
                 " origin.flags AS origFlags, origin.thumbnail AS originThumbnail, origin.uuid AS originUuid,"
                 " origin2.flags AS orig2Flags, origin2.thumbnail AS origin2Thumbnail, origin2.uuid AS origin2Uuid FROM image AS img"
                 " LEFT JOIN image AS origin ON img.copiedFrom = origin.id"
                                   " LEFT JOIN image AS origin2 ON origin.copiedFrom = origin2.id"
                                   " WHERE img.id=?", [NSNumber numberWithLongLong:imageId.localId]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if ([resultSet next]) {
@@ -230,22 +248,28 @@ static const int ddLogLevel = DDLogLevelWarning;
             
             NSUUID *publicId = [resultSet uuidForColumnIndex:0];
             thumbnail = [resultSet dataForColumnIndex:2];
-            if (thumbnail) {
+            if (thumbnail || [resultSet columnIndexIsNull:3]) {
+                // This is an original image (or a copy for which we have downloaded the thumbnail).
                 if ([resultSet columnIndexIsNull:1]) {
                     status = TLImageStatusTypeNeedFetch;
                 } else {
                     status = [self toImageStatusType:[resultSet intForColumnIndex:1]];
                 }
                 result = [[TLImageInfo alloc] initWithData:thumbnail publicId:publicId status:status copiedImageId:nil];
-            } else if (![resultSet columnIndexIsNull:6]) {
+            } else if (![resultSet columnIndexIsNull:7]) {
                 // This image is a copy of a copy.
-                status = [self toImageStatusType:[resultSet intForColumnIndex:6]];
-                thumbnail = [resultSet dataForColumnIndex:7];
-                result = [[TLImageInfo alloc] initWithData:thumbnail publicId:publicId status:status copiedImageId:[resultSet uuidForColumnIndex:8]];
+                status = [self toImageStatusType:[resultSet intForColumnIndex:7]];
+                thumbnail = [resultSet dataForColumnIndex:8];
+                result = [[TLImageInfo alloc] initWithData:thumbnail publicId:publicId status:status copiedImageId:[resultSet uuidForColumnIndex:9]];
             } else {
-                status = [self toImageStatusType:[resultSet intForColumnIndex:3]];
-                thumbnail = [resultSet dataForColumnIndex:4];
-                result = [[TLImageInfo alloc] initWithData:thumbnail publicId:publicId status:status copiedImageId:[resultSet uuidForColumnIndex:5]];
+                // This image is a copy of an original image.
+                if ([resultSet columnIndexIsNull:4]) {
+                    status = TLImageStatusTypeNeedFetch;
+                } else {
+                    status = [self toImageStatusType:[resultSet intForColumnIndex:4]];
+                }
+                thumbnail = [resultSet dataForColumnIndex:5];
+                result = [[TLImageInfo alloc] initWithData:thumbnail publicId:publicId status:status copiedImageId:[resultSet uuidForColumnIndex:6]];
             }
         }
         [resultSet close];
@@ -271,7 +295,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (int64_t)getUploadRemainSizeWithImageId:(nonnull TLImageId *)imageId kind:(TLImageServiceKind)kind {
     DDLogVerbose(@"%@ getUploadRemainSizeWithImageId: %@ kind: %d", LOG_TAG, imageId, kind);
 
-    __block long size;
+    __block long size = 0;
     [self inDatabase:^(FMDatabase *database) {
         if (!database) {
             size = 0;
@@ -300,7 +324,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         FMResultSet *resultSet = [transaction executeQuery:@"SELECT img.uuid, img.flags, COUNT(c.id) FROM image AS img"
                                   " LEFT JOIN image AS c ON c.copiedFrom=img.id WHERE img.id=?", localId];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
             return;
         }
 
@@ -358,9 +382,9 @@ static const int ddLogLevel = DDLogLevelWarning;
         publicId = [resultSet uuidForColumnIndex:0];
     }
     [resultSet close];
-    [transaction executeUpdate:@"DELETE FROM image WHERE id=? AND (flags=3 OR flags=5)", localId];
+    [transaction executeUpdate:@"DELETE FROM image WHERE id=? AND (flags=3 OR flags=4 OR flags=5)", localId];
     if ([transaction changes] > 0 && publicId) {
-        [self.imageService notifyDeletedWithImageId:imageId publicId:publicId];
+        [self.imageObserver notifyDeletedWithImageId:imageId publicId:publicId];
     }
 }
 
@@ -372,7 +396,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         NSNumber *localId = [NSNumber numberWithLongLong:imageId.localId];
         FMResultSet *resultSet = [transaction executeQuery:@"SELECT uuid FROM image WHERE id=?", localId];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
             return;
         }
         NSUUID *publicId;
@@ -380,7 +404,7 @@ static const int ddLogLevel = DDLogLevelWarning;
             publicId = [resultSet uuidForColumnIndex:0];
         }
         [resultSet close];
-        [transaction executeUpdate:@"DELETE FROM image WHERE id=? AND (flags=3 OR flags=5)", localId];
+        [transaction executeUpdate:@"DELETE FROM image WHERE id=? AND (flags=3 OR flags=4 OR flags=5)", localId];
         if ([transaction changes] <= 0) {
             publicId = nil;
         }
@@ -399,7 +423,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:@"SELECT id, copiedFrom FROM image WHERE copiedFrom IS NOT NULL"];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -424,7 +448,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:@"SELECT id, flags FROM image"];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -449,7 +473,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self.database inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:@"SELECT id FROM image WHERE uuid=?", [publicId toString]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if ([resultSet next]) {
@@ -471,7 +495,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         FMResultSet *resultSet = [database executeQuery:@"SELECT id, uuid, uploadRemain1, uploadRemain2"
                                       " FROM image WHERE uploadRemain1 > 0 OR uploadRemain2 > 0 LIMIT 1", nil];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if ([resultSet next]) {

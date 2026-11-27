@@ -15,4 +15,9 @@
 
 - (void)startBackup;
 
+/// Delete the backup files left in the temporary directory by previous backups.  The file is not deleted
+/// when the success screen is closed because an application the file was shared with may still have
+/// to read it, so the cleanup happens at the next backup and at the next application start.
++ (void)deleteBackupFiles;
+
 @end

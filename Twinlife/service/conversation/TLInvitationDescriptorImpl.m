@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2018-2024 twinlife SA.
+ *  Copyright (c) 2018-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -274,7 +274,7 @@ static TLSerializer *INVITATION_DESCRIPTOR_SERIALIZER_1 = nil;
         [result appendString:[self.inviterTwincodeId UUIDString]];
     }
     [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
-    [result appendString:self.name];
+    [TLDescriptor appendString:result value:self.name];
     if (self.publicKey) {
         [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
         [result appendString:self.publicKey];

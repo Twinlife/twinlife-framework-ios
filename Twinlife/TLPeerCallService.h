@@ -8,6 +8,9 @@
 
 #import "TLBaseService.h"
 
+// Hard limit of the maximum number of members in a call room.
+#define TL_PEER_CALL_SERVICE_MAX_MEMBER_COUNT 16
+
 typedef enum {
     TLMemberStatusNew,             // member is new
     TLMemberStatusNewNeedSession,  // member is new and a P2P session is necessary

@@ -273,24 +273,19 @@ typedef void (^TLWaitingCodeBlock) (void);
     @synchronized (self) {
         self.modificationDate = modificationDate;
         for (TLAttributeNameValue *attribute in attributes) {
-            if ([attribute.name isEqualToString:@"capabilities"]) {
-                self.capabilities = (NSString *)((TLAttributeNameStringValue*)attribute.value);
+            if ([attribute.name isEqualToString:TL_TWINCODE_CAPABILITIES]) {
+                if ([attribute.value isKindOfClass:[NSString class]]) {
+                    self.capabilities = (NSString *)attribute.value;
+                }
             } else {
-                BOOL found = NO;
-                if (self.attributes) {
-                    for (TLAttributeNameValue *existingAttr in self.attributes) {
-                        if ([attribute.name isEqualToString:existingAttr.name]) {
-                            existingAttr.value = attribute.value;
-                            found = YES;
-                        }
-                    }
+                // Replace the existing attribute instead of mutating it: the attribute objects
+                // may be shared with the caller's array.
+                if (!self.attributes) {
+                    self.attributes = [[NSMutableArray alloc] init];
+                } else {
+                    [TLAttributeNameValue removeAttributeWithName:attribute.name list:self.attributes];
                 }
-                if (!found) {
-                    if (!self.attributes) {
-                        self.attributes = [[NSMutableArray alloc] init];
-                    }
-                    [self.attributes addObject:attribute];
-                }
+                [self.attributes addObject:attribute];
             }
         }
     }
@@ -470,7 +465,7 @@ typedef void (^TLWaitingCodeBlock) (void);
     
     self = [super initWithTwinlife:twinlife];
     
-    _serviceProvider = [[TLTwincodeInboundServiceProvider alloc] initWithService:self database:twinlife.databaseService];
+    _serviceProvider = [[TLTwincodeInboundServiceProvider alloc] initWithObserver:self database:twinlife.databaseService];
     _serializerFactory = twinlife.serializerFactory;
     _pendingRequests = [[NSMutableDictionary alloc] init];
     _cryptoService = twinlife.cryptoService;
@@ -518,12 +513,27 @@ typedef void (^TLWaitingCodeBlock) (void);
     self.serviceOn = twincodeInboundServiceConfiguration.isServiceOn;
 }
 
+- (void)onSignOut {
+    DDLogVerbose(@"%@ onSignOut", LOG_TAG);
+
+    [super onSignOut];
+
+    // Forget the invocations being processed: the server sends them again after the next sign in
+    // and onInvokeTwincodeWithIQ must not ignore them because of a stale entry.
+    @synchronized (self) {
+        [self.pendingRequests removeAllObjects];
+        [self.pendingInvocations removeAllObjects];
+    }
+}
+
 #pragma mark - TLTwincodeInboundService
 
 - (void)addListenerWithAction:(nonnull NSString *)action listener:(nonnull TLTwincodeInvocationListener)listener {
     DDLogVerbose(@"%@: addListenerWithAction: %@ listener: %@", LOG_TAG, action, listener);
 
-    [self.invocationListeners setObject:listener forKey:action];
+    @synchronized (self) {
+        [self.invocationListeners setObject:listener forKey:action];
+    }
 }
 
 - (void)getTwincodeWithTwincodeId:(nonnull NSUUID *)twincodeInboundId twincodeOutbound:(nonnull TLTwincodeOutbound *)twincodeOutbound withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLTwincodeInbound *_Nullable twincodeinbound))block {
@@ -596,8 +606,9 @@ typedef void (^TLWaitingCodeBlock) (void);
 
 - (void)updateTwincodeWithTwincode:(nonnull TLTwincodeInbound *)twincodeInbound attributes:(nullable NSArray<TLAttributeNameValue *> *)attributes deleteAttributeNames:(nullable NSArray<NSString *> *)deleteAttributeNames withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLTwincodeInbound *_Nullable twincodeInbound))block {
     DDLogVerbose(@"%@: updateTwincodeWithTwincode: %@ attributes: %@ deleteAttributeNames: %@", LOG_TAG, twincodeInbound, attributes, deleteAttributeNames);
-    
+
     if (!self.serviceOn) {
+        block(TLBaseServiceErrorCodeServiceUnavailable, nil);
         return;
     }
 
@@ -606,14 +617,17 @@ typedef void (^TLWaitingCodeBlock) (void);
         self.pendingRequests[requestId] = [[TLUpdateInboundTwincodePendingRequest alloc] initWithTwincode:twincodeInbound attributes:attributes complete:block];
     }
 
-    TLUpdateTwincodeIQ *iq = [[TLUpdateTwincodeIQ alloc] initWithSerializer:IQ_UPDATE_TWINCODE_SERIALIZER requestId:requestId.longLongValue twincodeId:twincodeInbound.objectId attributes:attributes deleteAttributeNames:nil signature:nil];
+    TLUpdateTwincodeIQ *iq = [[TLUpdateTwincodeIQ alloc] initWithSerializer:IQ_UPDATE_TWINCODE_SERIALIZER requestId:requestId.longLongValue twincodeId:twincodeInbound.objectId attributes:attributes deleteAttributeNames:deleteAttributeNames signature:nil];
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
 - (void)acknowledgeInvocationWithInvocationId:(nonnull NSUUID *)invocationId errorCode:(TLBaseServiceErrorCode)errorCode {
     DDLogVerbose(@"%@: acknowledgeInvocationWithInvocationId: %@ errorCode: %d", LOG_TAG, invocationId, errorCode);
-    
+
     if (!self.serviceOn) {
+        // Still finish the invocation locally: a stale pending invocation would block waitInvocationsForTwincode
+        // and the invocations queued behind it for the same twincode.
+        [self finishInvocationWithId:invocationId];
         return;
     }
     
@@ -638,8 +652,9 @@ typedef void (^TLWaitingCodeBlock) (void);
 
 - (void)triggerPendingInvocationsWithFilters:(nullable NSArray<NSString *> *)filters withBlock:(nonnull void (^)(void))block {
     DDLogVerbose(@"%@: triggerPendingInvocationsWithFilters: %@", LOG_TAG, filters);
-    
+
     if (!self.serviceOn) {
+        block();
         return;
     }
     
@@ -769,14 +784,18 @@ typedef void (^TLWaitingCodeBlock) (void);
 
     TLOnGetTwincodeIQ *onGetTwincodeIQ = (TLOnGetTwincodeIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLGetInboundTwincodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLGetInboundTwincodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLGetInboundTwincodePendingRequest class]]) {
+        return;
+    }
+    TLGetInboundTwincodePendingRequest *request = (TLGetInboundTwincodePendingRequest *)pendingRequest;
     if (!request.twincodeId) {
         return;
     }
@@ -797,14 +816,18 @@ typedef void (^TLWaitingCodeBlock) (void);
 
     TLOnUpdateTwincodeIQ *onUpdateTwincodeIQ = (TLOnUpdateTwincodeIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLUpdateInboundTwincodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLUpdateInboundTwincodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLUpdateInboundTwincodePendingRequest class]]) {
+        return;
+    }
+    TLUpdateInboundTwincodePendingRequest *request = (TLUpdateInboundTwincodePendingRequest *)pendingRequest;
 
     [self.serviceProvider updateTwincodeWithTwincode:request.twincode attributes:request.attributes modificationDate:onUpdateTwincodeIQ.modificationDate];
     request.complete(TLBaseServiceErrorCodeSuccess, request.twincode);
@@ -816,14 +839,18 @@ typedef void (^TLWaitingCodeBlock) (void);
     [self receivedBinaryIQ:iq];
 
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLBindUnbindTwincodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLBindUnbindTwincodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLBindUnbindTwincodePendingRequest class]]) {
+        return;
+    }
+    TLBindUnbindTwincodePendingRequest *request = (TLBindUnbindTwincodePendingRequest *)pendingRequest;
 
     request.complete(TLBaseServiceErrorCodeSuccess, request.twincode);
 }
@@ -834,14 +861,18 @@ typedef void (^TLWaitingCodeBlock) (void);
     [self receivedBinaryIQ:iq];
 
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLBindUnbindTwincodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLBindUnbindTwincodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLBindUnbindTwincodePendingRequest class]]) {
+        return;
+    }
+    TLBindUnbindTwincodePendingRequest *request = (TLBindUnbindTwincodePendingRequest *)pendingRequest;
 
     request.complete(TLBaseServiceErrorCodeSuccess, request.twincode);
 }
@@ -893,7 +924,7 @@ typedef void (^TLWaitingCodeBlock) (void);
     // And if we know the subject, no need to look again in the database.
     if (!subject) {
         subject = [[self.twinlife getRepositoryService] findObjectWithKey:key];
-        if (!subject) {
+        if (!subject || !subject.twincodeOutbound) {
             // Send the ITEM_NOT_FOUND error so that the server is aware we don't recognize the twincode inbound anymore.
             NSNumber *requestId = [TLBaseService newRequestId];
             TLAcknowledgeInvocationIQ *iq = [[TLAcknowledgeInvocationIQ alloc] initWithSerializer:IQ_ACKNOWLEDGE_INVOCATION_SERIALIZER requestId:requestId.longLongValue invocationId:invocationId errorCode:TLBaseServiceErrorCodeItemNotFound];
@@ -907,7 +938,12 @@ typedef void (^TLWaitingCodeBlock) (void);
 
     TLTwincodeInvocation *invocation;
     if (invokeTwincodeIQ.data) {
-        TLDecipherResult *decipherResult = [self.cryptoService decryptWithTwincode:subject.twincodeOutbound encrypted:invokeTwincodeIQ.data];
+        TLTwincodeOutbound *twincodeOutbound = subject.twincodeOutbound;
+        if (!twincodeOutbound) {
+            [self acknowledgeInvocationWithInvocationId:invocationId errorCode:TLBaseServiceErrorCodeItemNotFound];
+            return;
+        }
+        TLDecipherResult *decipherResult = [self.cryptoService decryptWithTwincode:twincodeOutbound encrypted:invokeTwincodeIQ.data];
         if (decipherResult.errorCode != TLBaseServiceErrorCodeSuccess) {
             [self acknowledgeInvocationWithInvocationId:invocationId errorCode:decipherResult.errorCode];
             return;
@@ -942,7 +978,10 @@ typedef void (^TLWaitingCodeBlock) (void);
     // A twincode invocation can be handled by only one handler because we have to respond:
     // - if the handler returns TLBaseServiceErrorCodeQueued, it must acknowledge itself the invocation,
     // - otherwise the invocation is acknowledged with the returned code.
-    TLTwincodeInvocationListener listener = self.invocationListeners[invocation.action];
+    TLTwincodeInvocationListener listener;
+    @synchronized (self) {
+        listener = self.invocationListeners[invocation.action];
+    }
     if (!listener) {
         [self acknowledgeInvocationWithInvocationId:invocation.invocationId errorCode:TLBaseServiceErrorCodeBadRequest];
         return;
@@ -973,14 +1012,18 @@ typedef void (^TLWaitingCodeBlock) (void);
     [self receivedBinaryIQ:iq];
 
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLTriggerInvocationsPendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLTriggerInvocationsPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLTriggerInvocationsPendingRequest class]]) {
+        return;
+    }
+    TLTriggerInvocationsPendingRequest *request = (TLTriggerInvocationsPendingRequest *)pendingRequest;
 
     request.complete();
 }

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2014-2024 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -302,15 +302,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_TWINCODE_SERIALIZER = nil;
 
     TLOnCreateTwincodeIQ *onCreateTwincodeIQ = (TLOnCreateTwincodeIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLCreateFactoryPendingRequest *request;
+    TLFactoryPendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLCreateFactoryPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
-
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLCreateFactoryPendingRequest class]]) {
+        return;
+    }
+    TLCreateFactoryPendingRequest *request = (TLCreateFactoryPendingRequest *)pendingRequest;
 
     TLDatabaseService *database = self.twinlife.databaseService;
     __block TLTwincodeFactory *twincodeFactory = nil;
@@ -328,8 +331,20 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_TWINCODE_SERIALIZER = nil;
         if (request.outboundAttributes) {
             // Update the twincode outbound with the attributes after the creation
             // so that these attributes are signed.
+            NSUUID *factoryId = onCreateTwincodeIQ.factoryTwincodeId;
             [[self.twinlife getTwincodeOutboundService] updateTwincodeWithTwincode:twincodeFactory.twincodeOutbound attributes:request.outboundAttributes deleteAttributeNames:nil withBlock:^(TLBaseServiceErrorCode errorCode, TLTwincodeOutbound *twincodeOutbound) {
-                request.complete(errorCode, twincodeFactory);
+                if (errorCode == TLBaseServiceErrorCodeSuccess) {
+                    request.complete(TLBaseServiceErrorCodeSuccess, twincodeFactory);
+                    return;
+                }
+
+                // The signed attributes were not accepted: the twincode is not usable.  Remove it from
+                // the server and from the local database so that the caller does not get an error
+                // together with a twincode that was in fact created.
+                [self deleteTwincodeWithFactoryId:factoryId withBlock:^(TLBaseServiceErrorCode deleteErrorCode, NSUUID *deletedFactoryId) {
+                    [self removeTwincodeWithFactoryId:factoryId];
+                    request.complete(errorCode, nil);
+                }];
             }];
         } else {
             request.complete(TLBaseServiceErrorCodeSuccess, twincodeFactory);
@@ -345,15 +360,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_TWINCODE_SERIALIZER = nil;
     [self receivedBinaryIQ:iq];
 
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLDeleteFactoryPendingRequest *request;
+    TLFactoryPendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLDeleteFactoryPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
-
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLDeleteFactoryPendingRequest class]]) {
+        return;
+    }
+    TLDeleteFactoryPendingRequest *request = (TLDeleteFactoryPendingRequest *)pendingRequest;
     [self removeTwincodeWithFactoryId:request.factoryId];
 
     request.complete(TLBaseServiceErrorCodeSuccess, request.factoryId);
@@ -372,18 +390,26 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_TWINCODE_SERIALIZER = nil;
             [self onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
             return;
         }
+        NSMutableArray<NSNumber *> *twincodeOutboundIds = [[NSMutableArray alloc] init];
         while ([resultSet next]) {
             int64_t databaseId = [resultSet longLongIntForColumnIndex:0];
             [transaction deleteWithDatabaseId:databaseId table:TLDatabaseTableTwincodeInbound];
             [database evictCacheWithObjectId:[resultSet uuidForColumnIndex:1]];
 
-            databaseId = [resultSet longLongIntForColumnIndex:2];
-            [transaction deleteWithDatabaseId:databaseId table:TLDatabaseTableTwincodeKeys];
-            [transaction deleteWithDatabaseId:databaseId table:TLDatabaseTableSecretKeys];
-            [transaction deleteWithDatabaseId:databaseId table:TLDatabaseTableTwincodeOutbound];
-            [database evictCacheWithObjectId:[resultSet uuidForColumnIndex:3]];
+            if (![resultSet columnIndexIsNull:2]) {
+                [twincodeOutboundIds addObject:[NSNumber numberWithLongLong:[resultSet longLongIntForColumnIndex:2]]];
+            }
         }
         [resultSet close];
+
+        // Delete the twincode outbound through the TLTwincodesCleaner so that the keys, the secrets
+        // (including those stored by peer twincode) and the avatar image are also removed.
+        for (NSNumber *twincodeOutboundId in twincodeOutboundIds) {
+            TLTwincodeOutbound *twincodeOutbound = [database loadTwincodeOutboundWithId:twincodeOutboundId.longValue];
+            if (twincodeOutbound) {
+                [transaction deleteTwincodeWithTwincodeOutbound:twincodeOutbound];
+            }
+        }
         [transaction commit];
     }];
 }

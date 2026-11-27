@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2019-2025 twinlife SA.
+ *  Copyright (c) 2019-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -98,7 +98,7 @@ static int PUSH_TWINCODE_OPERATION_SCHEMA_VERSION = 1;
         int majorVersion = [connection getMaxPeerMajorVersion];
         int minorVersion = [connection getMaxPeerMinorVersionWithMajorVersion:majorVersion];
     
-        TLConversationServicePushTwincodeIQ *pushTwincodeIQ = [[TLConversationServicePushTwincodeIQ alloc] initWithFrom:connection.from to:connection.to requestId:[TLTwinlife newRequestId] majorVersion:majorVersion minorVersion:minorVersion twincodeDescriptor:twincodeDescriptor];
+        TLConversationServicePushTwincodeIQ *pushTwincodeIQ = [[TLConversationServicePushTwincodeIQ alloc] initWithFrom:connection.from to:connection.to requestId:requestId majorVersion:majorVersion minorVersion:minorVersion twincodeDescriptor:twincodeDescriptor];
     
         NSMutableData *data = [pushTwincodeIQ serializeWithSerializerFactory:connection.serializerFactory];
         [connection sendMessageWithStatType:TLPeerConnectionServiceStatTypeIqSetPushTwincode data:data];
@@ -107,6 +107,14 @@ static int PUSH_TWINCODE_OPERATION_SCHEMA_VERSION = 1;
     } else {
         return [connection operationNotSupportedWithConnection:connection descriptor:twincodeDescriptor];
     }
+}
+
+/// The operation expired, check if the descriptor must be updated.
+/// Returns YES if the descriptor must have its sent date marked with a failure.
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ expireWithDescriptor: %@", LOG_TAG, descriptor);
+
+    return YES;
 }
 
 - (nonnull NSString *)description {

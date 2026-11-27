@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -9,6 +9,7 @@
 #import "TLUpdateAnnotationsIQ.h"
 #import "TLSerializerFactory.h"
 #import "TLConversationService.h"
+#import "TLSecureRosterService.h"
 #import "TLDescriptorImpl.h"
 
 #import "TLDecoder.h"
@@ -83,12 +84,12 @@
 
     }
 
-    [encoder writeInt:(int)updateAnnotationsIQ.annotations.count];
+    [encoder writeLength:(int)updateAnnotationsIQ.annotations.count max:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
     for (NSUUID *peerTwincodeId in updateAnnotationsIQ.annotations) {
         NSArray<TLDescriptorAnnotation *> *list = updateAnnotationsIQ.annotations[peerTwincodeId];
         
         [encoder writeUUID:peerTwincodeId];
-        [encoder writeInt:(int)list.count];
+        [encoder writeLength:(int)list.count max:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
         for (TLDescriptorAnnotation *annotation in list) {
             switch (annotation.type) {
                 case TLDescriptorAnnotationTypeForward:
@@ -143,13 +144,14 @@
             @throw [NSException exceptionWithName:@"TLDecoderException" reason:nil userInfo:nil];
 
     }
-    int count = [decoder readInt];
+    // The maximum number of annotations is given by the maximum number of members.
+    int count = [decoder readLength:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
     NSMutableDictionary<NSUUID *, NSMutableArray<TLDescriptorAnnotation *> *> *peerAnnotations = [[NSMutableDictionary alloc] initWithCapacity:count];
     while (count > 0) {
         count--;
 
         NSUUID *peerTwincodeId = [decoder readUUID];
-        int annotationCount = [decoder readInt];
+        int annotationCount = [decoder readLength:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
         NSMutableArray<TLDescriptorAnnotation *> *list = [[NSMutableArray alloc] initWithCapacity:annotationCount];
         [peerAnnotations setObject:list forKey:peerTwincodeId];
         while (annotationCount > 0) {

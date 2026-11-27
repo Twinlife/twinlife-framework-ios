@@ -1,9 +1,10 @@
 /*
- *  Copyright (c) 2024-2025 twinlife SA.
+ *  Copyright (c) 2024-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import <CocoaLumberjack.h>
@@ -85,10 +86,10 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLCryptoServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLCryptoService *)service database:(nonnull TLDatabaseService *)database {
-    DDLogVerbose(@"%@ initWithService: %@ database: %@", LOG_TAG, service, database);
+- (nonnull instancetype)initWithObserver:(nonnull id<TLDatabaseServiceObserver>)observer database:(nonnull TLDatabaseService *)database {
+    DDLogVerbose(@"%@ initWithObserver: %@ database: %@", LOG_TAG, observer, database);
 
-    self = [super initWithService:service database:database sqlCreate:TWINCODE_KEYS_CREATE_TABLE table:TLDatabaseTableTwincodeKeys];
+    self = [super initWithObserver:observer database:database sqlCreate:TWINCODE_KEYS_CREATE_TABLE table:TLDatabaseTableTwincodeKeys];
     return self;
 }
 
@@ -171,10 +172,11 @@ static const int ddLogLevel = DDLogLevelWarning;
                                   " INNER JOIN twincodeKeys AS k ON k.id=twout.id"
                                   " WHERE twout.twincodeId=?", [TLDatabaseService toObjectWithUUID:twincodeId]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if (![resultSet next]) {
+            [resultSet close];
             return;
         }
 
@@ -183,6 +185,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         NSData *signingKey = [resultSet dataForColumnIndex:2];
         NSData *encryptionKey = [resultSet dataForColumnIndex:3];
         TLTwincodeOutbound *twincodeOutbound = [self.database loadTwincodeOutboundWithResultSet:resultSet offset:4];
+        [resultSet close];
         info = [[TLTwincodeKeyInfo alloc] initWithTwincode:twincodeOutbound modificationDate:modificationDate flags:flags signingKey:signingKey encryptionKey:encryptionKey nonceSequence:0 keyIndex:0 secret:nil];
     }];
 
@@ -203,10 +206,11 @@ static const int ddLogLevel = DDLogLevelWarning;
                                       " k.encryptionKey, k.nonceSequence"
                                       " FROM twincodeKeys AS k WHERE k.id=?", keyId];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if (![resultSet next]) {
+            [resultSet close];
             return;
         }
 
@@ -215,6 +219,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         NSData *signingKey = [resultSet dataForColumnIndex:2];
         NSData *encryptionKey = [resultSet dataForColumnIndex:3];
         int64_t nonceSequence = [resultSet longLongIntForColumnIndex:4];
+        [resultSet close];
         info = [[TLTwincodeKeyInfo alloc] initWithTwincode:twincode modificationDate:modificationDate flags:flags signingKey:signingKey encryptionKey:encryptionKey nonceSequence:nonceSequence keyIndex:0 secret:nil];
     }];
 
@@ -244,10 +249,11 @@ static const int ddLogLevel = DDLogLevelWarning;
                                       " LEFT JOIN secretKeys AS s ON k.id=s.id AND s.peerTwincodeId=?"
                                       " WHERE k.id=?", peerId, keyId];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
                 return;
             }
             if (![resultSet next]) {
+                [resultSet close];
                 return;
             }
 
@@ -260,6 +266,7 @@ static const int ddLogLevel = DDLogLevelWarning;
             secretFlags = [resultSet columnIndexIsNull:6] ? 0 : [resultSet intForColumnIndex:6];
             NSData *secret1 = [resultSet dataForColumnIndex:7];
             NSData *secret2 = [resultSet dataForColumnIndex:8];
+            [resultSet close];
 
             // Create a new secret 1 or secret2 depending on current configuration.  This must be idempotent
             // so that if we want to send a new secret X to the peer, we can repeat the send operation but
@@ -388,10 +395,11 @@ static const int ddLogLevel = DDLogLevelWarning;
                                   " INNER JOIN twincodeOutbound AS peerTwout ON r.peerTwincodeOutbound=peerTwout.id"
                                   " WHERE r.twincodeOutbound=?", keyId];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if (![resultSet next]) {
+            [resultSet close];
             return;
         }
         
@@ -402,6 +410,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         NSUUID *twincodeId = [resultSet uuidForColumnIndex:4];
         NSUUID *peerTwincodeId = [resultSet uuidForColumnIndex:5];
         NSUUID *subjectId = [resultSet uuidForColumnIndex:6];
+        [resultSet close];
         if (privKey && peerPubKey && twincodeId && peerTwincodeId && subjectId) {
             info = [[TLKeyPair alloc] initWithFlags:privFlags privKey:privKey peerFlags:peerPubFlags peerPubKey:peerPubKey twincodeId:twincodeId peerTwincodeId:peerTwincodeId subjectId:subjectId];
         }
@@ -426,7 +435,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                                   " INNER JOIN twincodeOutbound AS twout ON r.twincodeOutbound=twout.id"
                                   " INNER JOIN twincodeOutbound AS peerTwout ON r.peerTwincodeOutbound=peerTwout.id"];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -442,10 +451,12 @@ static const int ddLogLevel = DDLogLevelWarning;
                 
                 if ([key isEqualToData:peerPubKey] || [key isEqualToData:[checkKey.privateKey publicKey:NO]]) {
                     info = checkKey;
+                    [resultSet close];
                     return;
                 }
             }
         }
+        [resultSet close];
     }];
     return info;
 }
@@ -474,10 +485,11 @@ static const int ddLogLevel = DDLogLevelWarning;
                                           " FROM secretKeys AS s, secretKeys AS peer"
                                           " WHERE s.id=? AND peer.id=? AND s.peerTwincodeId=peer.id", keyId, peerId];
                 if (!resultSet) {
-                    [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+                    [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
                     return;
                 }
                 if (![resultSet next]) {
+                    [resultSet close];
                     return;
                 }
                 
@@ -488,6 +500,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                 NSData *secret2 = [resultSet dataForColumnIndex:4];
                 NSData *peerSecret1 = [resultSet dataForColumnIndex:5];
                 NSData *peerSecret2 = [resultSet dataForColumnIndex:6];
+                [resultSet close];
                 int keyIndex;
                 NSData *secret;
                 
@@ -554,14 +567,16 @@ static const int ddLogLevel = DDLogLevelWarning;
                                           " FROM secretKeys AS s"
                                           " WHERE s.id=? AND s.peerTwincodeId=?", keyId, peerId];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
                 return;
             }
             if (![resultSet next]) {
+                [resultSet close];
                 return;
             }
                 
             int64_t nonceSequence = [resultSet longLongIntForColumnIndex:0];
+            [resultSet close];
             NSNumber *now = [NSNumber numberWithLongLong:[[NSDate date] timeIntervalSince1970] * 1000];
 
             [sessionKeyPair refreshWithNonceSequence:nonceSequence];
@@ -591,6 +606,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         
         FMResultSet *resultSet = [database executeQuery:@"SELECT k.flags, k.modificationDate, k.signingKey, k.encryptionKey FROM twincodeKeys AS k WHERE k.id=?", twincodeDbId];
         if (!resultSet || ![resultSet next]) {
+            [resultSet close];
             return;
         }
 
@@ -598,6 +614,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         int64_t modificationDate = [resultSet longLongIntForColumnIndex:1];
         NSData *signingKey = [resultSet dataForColumnIndex:2];
         NSData *encryptionKey = [resultSet dataForColumnIndex:3];
+        [resultSet close];
 
         info = [[TLRawKeyInfo alloc] initWithCreationDate:modificationDate modificationDate:modificationDate signingKey:signingKey encryptionKey:encryptionKey flags:flags];
     }];
@@ -640,15 +657,17 @@ static const int ddLogLevel = DDLogLevelWarning;
         FMResultSet *resultSet = [database executeQuery:@"SELECT img.uuid, img.imageSHAs"
                                   " FROM image AS img WHERE img.id=?", [NSNumber numberWithLongLong:identifier]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if (![resultSet next]) {
+            [resultSet close];
             return;
         }
 
         NSUUID *imageId = [resultSet uuidForColumnIndex:0];
         NSData *imageSha = [resultSet dataForColumnIndex:1];
+        [resultSet close];
         result = [[TLImageInfo alloc] initWithData:imageSha publicId:imageId status:TLImageStatusTypeOwner copiedImageId:nil];
     }];
     return result;

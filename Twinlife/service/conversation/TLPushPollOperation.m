@@ -120,6 +120,14 @@ static int PUSH_POLL_OPERATION_SCHEMA_VERSION = 1;
     }
 }
 
+/// The operation expired, check if the descriptor must be updated.
+/// Returns YES if the descriptor must have its sent date marked with a failure.
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ expireWithDescriptor: %@", LOG_TAG, descriptor);
+
+    return YES;
+}
+
 - (NSString *)description {
     
     NSMutableString* string = [NSMutableString stringWithCapacity:1024];

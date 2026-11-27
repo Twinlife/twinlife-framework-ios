@@ -7,93 +7,14 @@
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import "TLRepositoryService.h"
 #import "TLBaseServiceImpl.h"
+#import "TLRepositoryServiceProvider.h"
 
-@class TLRepositoryObjectFactoryImpl;
 @class TLBinaryEncoder;
-
-//
-// Interface: TLRepositoryPendingRequest
-//
-
-@interface TLRepositoryPendingRequest : NSObject
-
-@end
-
-//
-// Interface: TLCreateObjectRepositoryPendingRequest
-//
-typedef void (^TLCreateObjectComplete) (TLBaseServiceErrorCode status, id<TLRepositoryObject> _Nullable object);
-
-@interface TLCreateObjectRepositoryPendingRequest : TLRepositoryPendingRequest
-
-@property (readonly, nonnull) TLRepositoryObjectFactoryImpl *factory;
-@property (readonly) BOOL immutable;
-@property (readonly, nonnull) NSArray<TLAttributeNameValue *> *attributes;
-@property (readonly, nullable) NSUUID *objectKey;
-@property (readonly, nonnull) TLCreateObjectComplete complete;
-
--(nonnull instancetype)initWithFactory:(nonnull TLRepositoryObjectFactoryImpl *)factory immutable:(BOOL)immutable attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes objectKey:(nullable NSUUID *)objectKey complete:(nonnull TLCreateObjectComplete)complete;
-
-@end
-
-//
-// Interface: TLGetObjectRepositoryPendingRequest
-//
-typedef void (^TLGetObjectComplete) (TLBaseServiceErrorCode status, id<TLRepositoryObject> _Nullable object);
-
-@interface TLGetObjectRepositoryPendingRequest : TLRepositoryPendingRequest
-
-@property (readonly, nonnull) NSUUID *objectId;
-@property (readonly, nonnull) TLRepositoryObjectFactoryImpl *factory;
-@property (readonly, nonnull) TLGetObjectComplete complete;
-
--(nonnull instancetype)initWithObjectId:(nonnull NSUUID *)objectId factory:(nonnull TLRepositoryObjectFactoryImpl *)factory complete:(nonnull TLGetObjectComplete)complete;
-
-@end
-
-//
-// Interface: TLUpdateObjectRepositoryPendingRequest
-//
-
-@interface TLUpdateObjectRepositoryPendingRequest : TLRepositoryPendingRequest
-
-@property (readonly, nonnull) id<TLRepositoryObject> object;
-@property (readonly, nonnull) TLGetObjectComplete complete;
-
--(nonnull instancetype)initWithObject:(nonnull id<TLRepositoryObject>)object complete:(nonnull TLGetObjectComplete)complete;
-
-@end
-
-//
-// Interface: TLListObjectRepositoryPendingRequest
-//
-typedef void (^TLListObjectComplete) (TLBaseServiceErrorCode status, NSArray<NSUUID *> * _Nullable objectIds);
-
-@interface TLListObjectRepositoryPendingRequest : TLRepositoryPendingRequest
-
-@property (readonly, nonnull) TLListObjectComplete complete;
-
--(nonnull instancetype)initWithComplete:(nonnull TLListObjectComplete)complete;
-
-@end
-
-//
-// Interface: TLDeleteObjectRepositoryPendingRequest
-//
-typedef void (^TLDeleteObjectComplete) (TLBaseServiceErrorCode status, NSUUID * _Nullable object);
-
-@interface TLDeleteObjectRepositoryPendingRequest : TLRepositoryPendingRequest
-
-@property (readonly, nonnull) id<TLRepositoryObject> object;
-@property (readonly, nonnull) TLDeleteObjectComplete complete;
-
--(nonnull instancetype)initWithObject:(nonnull id<TLRepositoryObject>)object complete:(nonnull TLDeleteObjectComplete)complete;
-
-@end
 
 //
 // Interface: TLObjectStatImpl
@@ -106,12 +27,12 @@ typedef void (^TLDeleteObjectComplete) (TLBaseServiceErrorCode status, NSUUID * 
 @property double scale;
 @property double points;
 @property int64_t lastMessageDate;
-@property (nonnull, readonly) int *statCounters;
-@property (nonnull, readonly) int *referenceCounters;
+@property (nonnull, readonly) int64_t *statCounters;
+@property (nonnull, readonly) int64_t *referenceCounters;
 
 - (nonnull instancetype)initWithId:(nonnull TLDatabaseIdentifier *)identifier;
 
-- (nonnull instancetype)initWithId:(nonnull TLDatabaseIdentifier *)identifier score:(double)score scale:(double)scale points:(double)points statCounters:(nonnull int *)statCounters referenceCounters:(nonnull int*)referenceCounters lastMessageDate:(int64_t)lastMessageDate;
+- (nonnull instancetype)initWithId:(nonnull TLDatabaseIdentifier *)identifier score:(double)score scale:(double)scale points:(double)points statCounters:(nonnull int64_t *)statCounters referenceCounters:(nonnull int64_t *)referenceCounters lastMessageDate:(int64_t)lastMessageDate;
 
 - (void)incrementWithStatType:(TLRepositoryServiceStatType)statType weights:(nullable NSArray<TLObjectWeight *> *)weights;
 
@@ -120,6 +41,8 @@ typedef void (^TLDeleteObjectComplete) (TLBaseServiceErrorCode status, NSUUID * 
 - (BOOL)updateScoreWithScale:(double)scale;
 
 - (BOOL)needReport;
+
+- (BOOL)checkpoint;
 
 - (nonnull TLObjectStatReport *)reportWithId:(nonnull TLDatabaseIdentifier *)objectId;
 
@@ -135,6 +58,8 @@ typedef void (^TLDeleteObjectComplete) (TLBaseServiceErrorCode status, NSUUID * 
 // Interface: TLObjectStatQueue
 //
 
+/// A stat increment queued while the stats are frozen by a report or a checkpoint.
+/// The value is negative for a simple increment and holds the value for an update.
 @interface TLObjectStatQueue : NSObject
 
 @property (nonnull, readonly) id<TLRepositoryObject> object;
@@ -156,15 +81,31 @@ typedef void (^TLDeleteObjectComplete) (TLBaseServiceErrorCode status, NSUUID * 
 @end
 
 //
+// Interface: TLRepositoryContent
+//
+
+@interface TLRepositoryContent ()
+
+- (nonnull instancetype)initWithSubject:(nonnull id<TLRepositoryObject>)subject id:(int64_t)id type:(int)type creationDate:(int64_t)creationDate expirationDate:(int64_t)expirationDate modificationDate:(int64_t)modificationDate descriptorId:(nullable TLDescriptorId *)descriptorId attributes:(nullable NSArray<TLAttributeNameValue *> *)attributes content:(nullable NSData *)content;
+
+/// Replace the content by the list of attributes.
+- (void)updateWithAttributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes modificationDate:(int64_t)modificationDate;
+
+/// Replace the content by the raw content.
+- (void)updateWithContent:(nonnull NSData *)content modificationDate:(int64_t)modificationDate;
+
+@end
+
+//
 // Interface: TLRepositoryService
 //
-@interface TLRepositoryService ()
+@interface TLRepositoryService ()<TLRepositoryServiceProviderObserver>
+
+/// The repository object factories, to create another repository service provider
+/// on a snapshot of the database.
+@property (readonly, nonnull) NSArray<id<TLRepositoryObjectFactory>> *objectFactories;
 
 - (void)configure:(nonnull TLBaseServiceConfiguration *)baseServiceConfiguration factories:(nonnull NSArray<id<TLRepositoryObjectFactory>> *)factories;
-
-- (nonnull NSArray<TLAttributeNameValue *> *)deserializeWithContent:(nonnull NSString *)content;
-
-- (void)notifyInvalidWithObject:(nonnull id<TLRepositoryObject>)object;
 
 /// Find the repository object which is associated with the twincode inbound key.
 - (nullable id<TLRepositoryObject>)findObjectWithKey:(nonnull NSUUID *)key;

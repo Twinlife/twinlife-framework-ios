@@ -13,32 +13,15 @@
 
 #import <CocoaLumberjack.h>
 
-#import <MobileCoreServices/MobileCoreServices.h>
-#include <CommonCrypto/CommonDigest.h>
-#import <KissXML.h>
-
 #import "TLRepositoryService.h"
 #import "TLRepositoryServiceImpl.h"
 #import "TLCryptoServiceImpl.h"
-#import "TLManagementService.h"
-#import "TLTwincodeInboundService.h"
 #import "TLTwincodeOutboundServiceImpl.h"
 #import "TLAttributeNameValue.h"
-#import "TLDataImpl.h"
-#import "TLArrayData.h"
 #import "TLRepositoryServiceProvider.h"
 #import "TLDataInputStream.h"
-#import "TLCreateObjectIQ.h"
-#import "TLGetObjectIQ.h"
-#import "TLListObjectIQ.h"
-#import "TLUpdateObjectIQ.h"
-#import "TLOnCreateObjectIQ.h"
-#import "TLOnGetObjectIQ.h"
-#import "TLOnListObjectIQ.h"
-#import "TLOnUpdateObjectIQ.h"
-#import "TLBinaryErrorPacketIQ.h"
-#import "TLBinaryCompactEncoder.h"
-#import "TLBinaryCompactDecoder.h"
+#import "TLBinaryEncoder.h"
+#import "TLBinaryDecoder.h"
 
 #if 0
 static const int ddLogLevel = DDLogLevelVerbose;
@@ -46,29 +29,7 @@ static const int ddLogLevel = DDLogLevelVerbose;
 static const int ddLogLevel = DDLogLevelWarning;
 #endif
 
-#define REPOSITORY_SERVICE_VERSION @"3.2.1"
-
-#define CREATE_OBJECT_SCHEMA_ID      @"cc1de051-04c9-49c2-827d-2d8c8545ff41"
-#define ON_CREATE_OBJECT_SCHEMA_ID   @"fde9aa2f-c0e3-437a-a1d1-0121e72e43bd"
-#define UPDATE_OBJECT_SCHEMA_ID      @"3bfed52d-0173-4f0d-bfd9-f5d63454ca59"
-#define ON_UPDATE_OBJECT_SCHEMA_ID   @"0890ec66-0560-4b41-8e65-227119d0b008"
-#define GET_OBJECT_SCHEMA_ID         @"6dc2169c-1ec8-4c4a-9842-ab26b8484813"
-#define ON_GET_OBJECT_SCHEMA_ID      @"5fdf06d0-513f-4858-b416-73721f2ce309"
-#define LIST_OBJECT_SCHEMA_ID        @"7d9baa6c-635e-4bda-b31a-a416322e4eec"
-#define ON_LIST_OBJECT_SCHEMA_ID     @"76b7a7e2-cd6d-40da-b556-bcbf7eb56da4"
-#define DELETE_OBJECT_SCHEMA_ID      @"837145fe-2656-41ec-9910-cda6f114ac9a"
-#define ON_DELETE_OBJECT_SCHEMA_ID   @"64c4f4dd-b7bc-4547-849d-84f5eba047d8"
-
-static TLBinaryPacketIQSerializer *IQ_CREATE_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_ON_CREATE_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_UPDATE_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_ON_UPDATE_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_GET_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_ON_GET_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_LIST_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_ON_LIST_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_DELETE_OBJECT_SERIALIZER = nil;
-static TLBinaryPacketIQSerializer *IQ_ON_DELETE_OBJECT_SERIALIZER = nil;
+#define REPOSITORY_SERVICE_VERSION @"3.3.1"
 
 //
 // Implementation: TLObjectWeight
@@ -93,9 +54,46 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_OBJECT_SERIALIZER = nil;
 #undef LOG_TAG
 #define LOG_TAG @"TLObjectStatImpl"
 
-// Order in which the stats are serialized and de-serialized (for version 4).
+// Order in which the stats are serialized and de-serialized (for version 5).
+// - same order as Android: the TLRepositoryServiceStatTypeVideoCallReceivedDuration counter is now persisted
+//   and the call durations are stored after the call counters.
+static const TLRepositoryServiceStatType OBJECT_STAT_SERIALIZE_5_ORDER_LIST[] = {
+    TLRepositoryServiceStatTypeNbMessageSent,
+    TLRepositoryServiceStatTypeNbFileSent,
+    TLRepositoryServiceStatTypeNbImageSent,
+    TLRepositoryServiceStatTypeNbVideoSent,
+    TLRepositoryServiceStatTypeNbAudioSent,
+    TLRepositoryServiceStatTypeNbGeolocationSent,
+    TLRepositoryServiceStatTypeNbTwincodeSent,
+    TLRepositoryServiceStatTypeNbPollSent,
+    TLRepositoryServiceStatTypeNbContactShareSent,
+    TLRepositoryServiceStatTypeNbMessageReceived,
+    TLRepositoryServiceStatTypeNbFileReceived,
+    TLRepositoryServiceStatTypeNbImageReceived,
+    TLRepositoryServiceStatTypeNbVideoReceived,
+    TLRepositoryServiceStatTypeNbAudioReceived,
+    TLRepositoryServiceStatTypeNbGeolocationReceived,
+    TLRepositoryServiceStatTypeNbTwincodeReceived,
+    TLRepositoryServiceStatTypeNbPollReceived,
+    TLRepositoryServiceStatTypeNbContactShareReceived,
+    TLRepositoryServiceStatTypeNbAudioCallSent,
+    TLRepositoryServiceStatTypeNbVideoCallSent,
+    TLRepositoryServiceStatTypeNbAudioCallReceived,
+    TLRepositoryServiceStatTypeNbVideoCallReceived,
+    TLRepositoryServiceStatTypeNbAudioCallMissed,
+    TLRepositoryServiceStatTypeNbVideoCallMissed,
+    TLRepositoryServiceStatTypeAudioCallSentDuration,
+    TLRepositoryServiceStatTypeAudioCallReceivedDuration,
+    TLRepositoryServiceStatTypeVideoCallSentDuration,
+    TLRepositoryServiceStatTypeVideoCallReceivedDuration
+};
+static const int OBJECT_STAT_SERIALIZE_5_COUNT = sizeof(OBJECT_STAT_SERIALIZE_5_ORDER_LIST) / sizeof(OBJECT_STAT_SERIALIZE_5_ORDER_LIST[0]);
+
+// Order in which the stats are serialized and de-serialized (for version 4, read only).
 // - new stats TLRepositoryServiceStatTypeNbPollSent, TLRepositoryServiceStatTypeNbContactShareSent,
 //   TLRepositoryServiceStatTypeNbPollReceived, TLRepositoryServiceStatTypeNbContactShareReceived
+// Note: the iOS version 4 was not using the same order as Android and did not persist
+// TLRepositoryServiceStatTypeVideoCallReceivedDuration.
 static const TLRepositoryServiceStatType OBJECT_STAT_SERIALIZE_4_ORDER_LIST[] = {
     TLRepositoryServiceStatTypeNbMessageSent,
     TLRepositoryServiceStatTypeNbFileSent,
@@ -213,21 +211,12 @@ static const TLRepositoryServiceStatType OBJECT_STAT_SERIALIZE_1_ORDER_LIST[] = 
 };
 static const int OBJECT_STAT_SERIALIZE_1_COUNT = sizeof(OBJECT_STAT_SERIALIZE_1_ORDER_LIST) / sizeof(OBJECT_STAT_SERIALIZE_1_ORDER_LIST[0]);
 
+static const int OBJECT_STAT_SCHEMA_VERSION_5 = 5;
 static const int OBJECT_STAT_SCHEMA_VERSION_4 = 4;
 static const int OBJECT_STAT_SCHEMA_VERSION_3 = 3;
 static const int OBJECT_STAT_SCHEMA_VERSION_2 = 2;
 static const int OBJECT_STAT_SCHEMA_VERSION_1 = 1;
 static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
-
-#pragma mark - TLRepositoryPendingRequest
-
-//
-// Implementation: TLRepositoryPendingRequest
-//
-
-@implementation TLRepositoryPendingRequest
-
-@end
 
 #undef LOG_TAG
 #define LOG_TAG @"TLStatReport"
@@ -254,104 +243,6 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 @end
 
 //
-// Implementation: TLCreateObjectRepositoryPendingRequest
-//
-
-@implementation TLCreateObjectRepositoryPendingRequest
-
--(nonnull instancetype)initWithFactory:(nonnull TLRepositoryObjectFactoryImpl *)factory immutable:(BOOL)immutable attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes objectKey:(nullable NSUUID *)objectKey complete:(nonnull TLCreateObjectComplete)complete {
-    DDLogVerbose(@"%@ initWithFactory: %@ immutable: %d attributes: %@ objectKey: %@", LOG_TAG, factory, immutable, attributes, objectKey);
-
-    self = [super init];
-    if (self) {
-        _factory = factory;
-        _attributes = attributes;
-        _immutable = immutable;
-        _objectKey = objectKey;
-        _complete = complete;
-    }
-    return self;
-}
-
-@end
-
-//
-// Implementation: TLGetObjectRepositoryPendingRequest
-//
-
-@implementation TLGetObjectRepositoryPendingRequest
-
--(nonnull instancetype)initWithObjectId:(nonnull NSUUID *)objectId factory:(nonnull TLRepositoryObjectFactoryImpl *)factory complete:(nonnull TLGetObjectComplete)complete {
-    DDLogVerbose(@"%@ initWithObjectId: %@ factory: %@", LOG_TAG, objectId, factory);
-
-    self = [super init];
-    if (self) {
-        _objectId = objectId;
-        _factory = factory;
-        _complete = complete;
-    }
-    return self;
-}
-
-@end
-
-//
-// Implementation: TLUpdateObjectRepositoryPendingRequest
-//
-
-@implementation TLUpdateObjectRepositoryPendingRequest
-
--(nonnull instancetype)initWithObject:(nonnull id<TLRepositoryObject>)object complete:(nonnull TLGetObjectComplete)complete {
-    DDLogVerbose(@"%@ initWithObjectId: %@", LOG_TAG, object);
-
-    self = [super init];
-    if (self) {
-        _object = object;
-        _complete = complete;
-    }
-    return self;
-}
-
-@end
-
-//
-// Implementation: TLListObjectRepositoryPendingRequest
-//
-
-@implementation TLListObjectRepositoryPendingRequest
-
--(nonnull instancetype)initWithComplete:(nonnull TLListObjectComplete)complete {
-    DDLogVerbose(@"%@ initWithComplete: %@", LOG_TAG, complete);
-
-    self = [super init];
-    if (self) {
-        _complete = complete;
-    }
-    return self;
-}
-
-@end
-
-//
-// Implementation: TLDeleteObjectRepositoryPendingRequest
-//
-
-@implementation TLDeleteObjectRepositoryPendingRequest
-
--(nonnull instancetype)initWithObject:(nonnull id<TLRepositoryObject>)object complete:(nonnull TLDeleteObjectComplete)complete {
-    DDLogVerbose(@"%@ initWithObject: %@", LOG_TAG, object);
-
-    self = [super init];
-    if (self) {
-        _object = object;
-        _complete = complete;
-    }
-    return self;
-}
-
-@end
-
-//
 // Implementation: TLObjectStatReport
 //
 
@@ -366,7 +257,7 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     self = [super init];
     if (self) {
         _objectId = objectId;
-        _statCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
+        _statCounters = (int *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
     }
     return self;
 }
@@ -399,8 +290,8 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     self = [super init];
     if (self) {
         _databaseId = identifier;
-        _statCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-        _referenceCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
+        _statCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
+        _referenceCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
         _score = 0.0;
         _scale = 1.0;
         _points = 0.0;
@@ -408,7 +299,7 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     return self;
 }
 
-- (nonnull instancetype)initWithId:(nonnull TLDatabaseIdentifier *)databaseId score:(double)score scale:(double)scale points:(double)points statCounters:(nonnull int *)statCounters referenceCounters:(nonnull int*)referenceCounters  lastMessageDate:(int64_t)lastMessageDate {
+- (nonnull instancetype)initWithId:(nonnull TLDatabaseIdentifier *)databaseId score:(double)score scale:(double)scale points:(double)points statCounters:(nonnull int64_t *)statCounters referenceCounters:(nonnull int64_t *)referenceCounters lastMessageDate:(int64_t)lastMessageDate {
     DDLogVerbose(@"%@ initWithId: %@ score: %f %f %f %lld", LOG_TAG, databaseId, score, scale, points, lastMessageDate);
     
     self = [super init];
@@ -497,11 +388,11 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 }
 
 - (nonnull TLObjectStatReport *)reportWithId:(nonnull TLDatabaseIdentifier *)objectId {
-    DDLogVerbose(@"%@ needReport", LOG_TAG);
+    DDLogVerbose(@"%@ reportWithId: %@", LOG_TAG, objectId);
     
     TLObjectStatReport *result = [[TLObjectStatReport alloc] initWithId:objectId];
     for (int i = 0; i < TLRepositoryServiceStatTypeLast; i++) {
-        result.statCounters[i] = self.statCounters[i] - self.referenceCounters[i];
+        result.statCounters[i] = (int)(self.statCounters[i] - self.referenceCounters[i]);
     }
     return result;
 }
@@ -523,17 +414,17 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     DDLogVerbose(@"%@ serialize: %@", LOG_TAG, encoder);
     
     [encoder writeUUID:OBJECT_STAT_SCHEMA_ID];
-    [encoder writeInt:OBJECT_STAT_SCHEMA_VERSION_4];
+    [encoder writeInt:OBJECT_STAT_SCHEMA_VERSION_5];
     [encoder writeDouble:self.score];
     [encoder writeDouble:self.scale];
     [encoder writeDouble:self.points];
     [encoder writeLong:self.lastMessageDate];
     
-    for (int i = 0; i < OBJECT_STAT_SERIALIZE_4_COUNT; i++) {
-        [encoder writeLong:self.statCounters[OBJECT_STAT_SERIALIZE_4_ORDER_LIST[i]]];
+    for (int i = 0; i < OBJECT_STAT_SERIALIZE_5_COUNT; i++) {
+        [encoder writeLong:self.statCounters[OBJECT_STAT_SERIALIZE_5_ORDER_LIST[i]]];
     }
-    for (int i = 0; i < OBJECT_STAT_SERIALIZE_4_COUNT; i++) {
-        [encoder writeLong:self.referenceCounters[OBJECT_STAT_SERIALIZE_4_ORDER_LIST[i]]];
+    for (int i = 0; i < OBJECT_STAT_SERIALIZE_5_COUNT; i++) {
+        [encoder writeLong:self.referenceCounters[OBJECT_STAT_SERIALIZE_5_ORDER_LIST[i]]];
     }
 }
 
@@ -552,60 +443,49 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     } @catch (NSException *lException) {
         schemaId = nil;
     }
-    if ([OBJECT_STAT_SCHEMA_ID isEqual:schemaId] && schemaVersion > 0 && schemaVersion <= 4) {
-        if (schemaVersion == OBJECT_STAT_SCHEMA_VERSION_4) {
-            double score = [decoder readDouble];
-            double scale = [decoder readDouble];
-            double points = [decoder readDouble];
-            int64_t lastMessageDate = [decoder readLong];
-            
-            int *statCounters = nil;
-            int *referenceCounters = nil;
-            @try {
-                statCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-                referenceCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-                for (int i = 0; i < OBJECT_STAT_SERIALIZE_4_COUNT; i++) {
-                    statCounters[OBJECT_STAT_SERIALIZE_4_ORDER_LIST[i]] = [decoder readInt];
-                }
-                for (int i = 0; i < OBJECT_STAT_SERIALIZE_4_COUNT; i++) {
-                    referenceCounters[OBJECT_STAT_SERIALIZE_4_ORDER_LIST[i]] = [decoder readInt];
-                }
-                
-                return [[TLObjectStatImpl alloc] initWithId:databaseId score:score scale:scale points:points statCounters:statCounters referenceCounters:referenceCounters lastMessageDate:lastMessageDate];
-            } @catch (NSException *lException) {
-                free(statCounters);
-                free(referenceCounters);
-                return nil;
-            }
+    if ([OBJECT_STAT_SCHEMA_ID isEqual:schemaId] && schemaVersion > 0 && schemaVersion <= OBJECT_STAT_SCHEMA_VERSION_5) {
+        const TLRepositoryServiceStatType *orderList;
+        int orderCount;
+        if (schemaVersion == OBJECT_STAT_SCHEMA_VERSION_5) {
+            orderList = OBJECT_STAT_SERIALIZE_5_ORDER_LIST;
+            orderCount = OBJECT_STAT_SERIALIZE_5_COUNT;
+
+        } else if (schemaVersion == OBJECT_STAT_SCHEMA_VERSION_4) {
+            orderList = OBJECT_STAT_SERIALIZE_4_ORDER_LIST;
+            orderCount = OBJECT_STAT_SERIALIZE_4_COUNT;
 
         } else if (schemaVersion == OBJECT_STAT_SCHEMA_VERSION_3) {
-            double score = [decoder readDouble];
-            double scale = [decoder readDouble];
-            double points = [decoder readDouble];
-            int64_t lastMessageDate = [decoder readLong];
-            
-            int *statCounters = nil;
-            int *referenceCounters = nil;
-            @try {
-                statCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-                referenceCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-                // For this schema 3, use the fixed object stat list.
-                for (int i = 0; i < OBJECT_STAT_SERIALIZE_3_FIXED_COUNT; i++) {
-                    statCounters[OBJECT_STAT_SERIALIZE_3_FIXED_ORDER_LIST[i]] = [decoder readInt];
-                }
-                for (int i = 0; i < OBJECT_STAT_SERIALIZE_3_FIXED_COUNT; i++) {
-                    referenceCounters[OBJECT_STAT_SERIALIZE_3_FIXED_ORDER_LIST[i]] = [decoder readInt];
-                }
-                
-                return [[TLObjectStatImpl alloc] initWithId:databaseId score:score scale:scale points:points statCounters:statCounters referenceCounters:referenceCounters lastMessageDate:lastMessageDate];
-            } @catch (NSException *lException) {
-                free(statCounters);
-                free(referenceCounters);
-                return nil;
-            }
+            // For this schema 3, use the fixed object stat list.
+            orderList = OBJECT_STAT_SERIALIZE_3_FIXED_ORDER_LIST;
+            orderCount = OBJECT_STAT_SERIALIZE_3_FIXED_COUNT;
 
         } else {
             // Drop and ignore very old stats.
+            return nil;
+        }
+
+        int64_t *statCounters = nil;
+        int64_t *referenceCounters = nil;
+        @try {
+            double score = [decoder readDouble];
+            double scale = [decoder readDouble];
+            double points = [decoder readDouble];
+            int64_t lastMessageDate = [decoder readLong];
+
+            // The counters are written with writeLong: read them with readLong to accept values above 32 bits.
+            statCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
+            referenceCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
+            for (int i = 0; i < orderCount; i++) {
+                statCounters[orderList[i]] = [decoder readLong];
+            }
+            for (int i = 0; i < orderCount; i++) {
+                referenceCounters[orderList[i]] = [decoder readLong];
+            }
+
+            return [[TLObjectStatImpl alloc] initWithId:databaseId score:score scale:scale points:points statCounters:statCounters referenceCounters:referenceCounters lastMessageDate:lastMessageDate];
+        } @catch (NSException *lException) {
+            free(statCounters);
+            free(referenceCounters);
             return nil;
         }
     }
@@ -625,8 +505,8 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
         double points = [dataInputStream readDouble];
         int64_t lastMessageDate = [dataInputStream readInt64];
 
-        int *statCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-        int *referenceCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
+        int64_t *statCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
+        int64_t *referenceCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
         for (int i = 0; i < OBJECT_STAT_SERIALIZE_1_COUNT; i++) {
             statCounters[OBJECT_STAT_SERIALIZE_1_ORDER_LIST[i]] = [dataInputStream readInt];
         }
@@ -648,8 +528,8 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
         double points = [dataInputStream readDouble];
         int64_t lastMessageDate = [dataInputStream readInt64];
         
-        int *statCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-        int *referenceCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
+        int64_t *statCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
+        int64_t *referenceCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
         for (int i = 0; i < OBJECT_STAT_SERIALIZE_2_COUNT; i++) {
             statCounters[OBJECT_STAT_SERIALIZE_2_ORDER_LIST[i]] = [dataInputStream readInt];
         }
@@ -673,8 +553,8 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     double points = [dataInputStream readDouble];
     int64_t lastMessageDate = [dataInputStream readInt64];
     
-    int *statCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
-    int *referenceCounters = (int*) calloc(TLRepositoryServiceStatTypeLast, sizeof(int));
+    int64_t *statCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
+    int64_t *referenceCounters = (int64_t *) calloc(TLRepositoryServiceStatTypeLast, sizeof(int64_t));
     for (int i = 0; i < OBJECT_STAT_SERIALIZE_3_COUNT; i++) {
         statCounters[OBJECT_STAT_SERIALIZE_3_ORDER_LIST[i]] = [dataInputStream readInt];
     }
@@ -733,7 +613,7 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 }
 
 + (nonnull TLFindResult *)errorWithErrorCode:(TLBaseServiceErrorCode)errorCode {
-    DDLogError(@"%@ errorWithErrorCode: %d", LOG_TAG, errorCode);
+    DDLogVerbose(@"%@ errorWithErrorCode: %d", LOG_TAG, errorCode);
 
     return [[TLFindResult alloc] initWithErrorCode:errorCode object:nil];
 }
@@ -741,6 +621,88 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 + (nonnull TLFindResult *)initWithObject:(nonnull id<TLRepositoryObject>)object {
 
     return [[TLFindResult alloc] initWithErrorCode:TLBaseServiceErrorCodeSuccess object:object];
+}
+
+@end
+
+//
+// Implementation: TLRepositoryContent
+//
+#undef LOG_TAG
+#define LOG_TAG @"TLRepositoryContent"
+
+@interface TLRepositoryContent ()
+
+@property int64_t currentModificationDate;
+@property (nullable) NSArray<TLAttributeNameValue *> *currentAttributes;
+@property (nullable) NSData *rawContent;
+
+@end
+
+@implementation TLRepositoryContent
+
+- (nonnull instancetype)initWithSubject:(nonnull id<TLRepositoryObject>)subject id:(int64_t)id type:(int)type creationDate:(int64_t)creationDate expirationDate:(int64_t)expirationDate modificationDate:(int64_t)modificationDate descriptorId:(nullable TLDescriptorId *)descriptorId attributes:(nullable NSArray<TLAttributeNameValue *> *)attributes content:(nullable NSData *)content {
+    DDLogVerbose(@"%@ initWithSubject: %@ id: %lld type: %d creationDate: %lld expirationDate: %lld modificationDate: %lld descriptorId: %@", LOG_TAG, subject, id, type, creationDate, expirationDate, modificationDate, descriptorId);
+
+    self = [super init];
+    if (self) {
+        _id = id;
+        _subject = subject;
+        _type = type;
+        _creationDate = creationDate;
+        _expirationDate = expirationDate;
+        _descriptorId = descriptorId;
+        _currentModificationDate = modificationDate;
+        _currentAttributes = attributes;
+        _rawContent = content;
+    }
+    return self;
+}
+
+- (void)updateWithAttributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes modificationDate:(int64_t)modificationDate {
+    DDLogVerbose(@"%@ updateWithAttributes: %@ modificationDate: %lld", LOG_TAG, attributes, modificationDate);
+
+    @synchronized (self) {
+        self.currentAttributes = attributes;
+        self.currentModificationDate = modificationDate;
+        self.rawContent = nil;
+    }
+}
+
+- (void)updateWithContent:(nonnull NSData *)content modificationDate:(int64_t)modificationDate {
+    DDLogVerbose(@"%@ updateWithContent: %lu bytes modificationDate: %lld", LOG_TAG, (unsigned long)content.length, modificationDate);
+
+    @synchronized (self) {
+        self.rawContent = content;
+        self.currentModificationDate = modificationDate;
+        self.currentAttributes = nil;
+    }
+}
+
+- (int64_t)modificationDate {
+
+    @synchronized (self) {
+        return self.currentModificationDate;
+    }
+}
+
+- (nullable NSArray<TLAttributeNameValue *> *)attributes {
+
+    @synchronized (self) {
+        return self.currentAttributes;
+    }
+}
+
+- (nullable NSData *)content {
+
+    @synchronized (self) {
+        return self.rawContent;
+    }
+}
+
+- (NSString *)description {
+
+    return [NSString stringWithFormat:@"TLRepositoryContent[%lld subject=%@ type=%d creationDate=%lld expirationDate=%lld]", self.id, self.subject.objectId, self.type, self.creationDate, self.expirationDate];
 }
 
 @end
@@ -766,11 +728,13 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 // Interface: TLRepositoryService
 //
 
+/**
+ * Implementation of the TLRepositoryService which creates and manages the repository objects only stored locally
+ * in the database (same as Android, the objects are no longer stored on the server).
+ */
 @interface TLRepositoryService ()
 
 @property (readonly, nonnull) TLRepositoryServiceProvider *serviceProvider;
-@property (readonly, nonnull) TLSerializerFactory *serializerFactory;
-@property (readonly, nonnull) NSMutableDictionary<NSNumber *, TLRepositoryPendingRequest *> *pendingRequests;
 @property (nullable) NSMutableArray<TLObjectStatQueue *> *statQueue;
 @property (readonly, nonnull) NSMutableDictionary<NSUUID *, NSArray<TLObjectWeight *> *> *weights;
 @property (readonly, nonnull) NSMutableDictionary<TLDatabaseIdentifier *, TLObjectStatImpl *> *objectStats;
@@ -786,20 +750,6 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 
 @implementation TLRepositoryService
 
-+ (void)initialize {
-
-    IQ_CREATE_OBJECT_SERIALIZER = [[TLCreateObjectIQSerializer alloc] initWithSchema:CREATE_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_ON_CREATE_OBJECT_SERIALIZER = [[TLOnCreateObjectIQSerializer alloc] initWithSchema:ON_CREATE_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_UPDATE_OBJECT_SERIALIZER = [[TLUpdateObjectIQSerializer alloc] initWithSchema:UPDATE_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_ON_UPDATE_OBJECT_SERIALIZER = [[TLOnUpdateObjectIQSerializer alloc] initWithSchema:ON_UPDATE_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_GET_OBJECT_SERIALIZER = [[TLGetObjectIQSerializer alloc] initWithSchema:GET_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_ON_GET_OBJECT_SERIALIZER = [[TLOnGetObjectIQSerializer alloc] initWithSchema:ON_GET_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_LIST_OBJECT_SERIALIZER = [[TLListObjectIQSerializer alloc] initWithSchema:LIST_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_ON_LIST_OBJECT_SERIALIZER = [[TLOnListObjectIQSerializer alloc] initWithSchema:ON_LIST_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_DELETE_OBJECT_SERIALIZER = [[TLGetObjectIQSerializer alloc] initWithSchema:DELETE_OBJECT_SCHEMA_ID schemaVersion:1];
-    IQ_ON_DELETE_OBJECT_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_DELETE_OBJECT_SCHEMA_ID schemaVersion:1];
-}
-
 + (nonnull NSString *)VERSION {
     
     return REPOSITORY_SERVICE_VERSION;
@@ -810,28 +760,10 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     
     self = [super initWithTwinlife:twinlife];
     if (self) {
-        _serializerFactory = twinlife.serializerFactory;
-        _pendingRequests = [[NSMutableDictionary alloc] init];
-        _serviceProvider = [[TLRepositoryServiceProvider alloc] initWithService:self database:twinlife.databaseService];
+        _serviceProvider = [[TLRepositoryServiceProvider alloc] initWithObserver:self database:twinlife.databaseService];
+        _objectFactories = @[];
         _weights = [[NSMutableDictionary alloc] init];
         _objectStats = [[NSMutableDictionary alloc] init];
-
-        // Register the binary IQ handlers for the responses.
-        [twinlife addPacketListener:IQ_ON_CREATE_OBJECT_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
-            [self onCreateObjectWithIQ:iq];
-        }];
-        [twinlife addPacketListener:IQ_ON_GET_OBJECT_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
-            [self onGetObjectWithIQ:iq];
-        }];
-        [twinlife addPacketListener:IQ_ON_UPDATE_OBJECT_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
-            [self onUpdateObjectWithIQ:iq];
-        }];
-        [twinlife addPacketListener:IQ_ON_LIST_OBJECT_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
-            [self onListObjectWithIQ:iq];
-        }];
-        [twinlife addPacketListener:IQ_ON_DELETE_OBJECT_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
-            [self onDeleteObjectWithIQ:iq];
-        }];
     }
     return self;
 }
@@ -848,9 +780,13 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 - (void)configure:(nonnull TLBaseServiceConfiguration *)baseServiceConfiguration factories:(nonnull NSArray<id<TLRepositoryObjectFactory>> *)factories {
     DDLogVerbose(@"%@ configure: %@", LOG_TAG, baseServiceConfiguration);
     
-    TLRepositoryServiceConfiguration* repositoryServiceConfiguration = [[TLRepositoryServiceConfiguration alloc] init];
-    TLRepositoryServiceConfiguration* serviceConfiguration = (TLRepositoryServiceConfiguration *) baseServiceConfiguration;
-    repositoryServiceConfiguration.serviceOn = serviceConfiguration.isServiceOn;
+    if (![baseServiceConfiguration isKindOfClass:[TLRepositoryServiceConfiguration class]]) {
+        self.configured = NO;
+        return;
+    }
+    TLRepositoryServiceConfiguration *repositoryServiceConfiguration = [[TLRepositoryServiceConfiguration alloc] init];
+    repositoryServiceConfiguration.serviceOn = baseServiceConfiguration.isServiceOn;
+    _objectFactories = factories;
     [self.serviceProvider configureWithFactories:factories];
     self.configured = YES;
     self.serviceConfiguration = repositoryServiceConfiguration;
@@ -894,13 +830,8 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
         return;
     }
 
-    NSNumber *requestId = [TLBaseService newRequestId];
-    @synchronized(self) {
-        self.pendingRequests[requestId] = [[TLGetObjectRepositoryPendingRequest alloc] initWithObjectId:objectId factory:dbFactory complete:block];
-    }
-
-    TLGetObjectIQ *iq = [[TLGetObjectIQ alloc] initWithSerializer:IQ_GET_OBJECT_SERIALIZER requestId:requestId.longLongValue objectSchemaId:schemaId objectId:objectId];
-    [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+    // The objects are no longer stored on the server.
+    block(TLBaseServiceErrorCodeFeatureNotImplemented, nil);
 }
 
 - (void)listObjectsWithFactory:(nonnull id<TLRepositoryObjectFactory>)factory filter:(nullable TLFilter *)filter withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, NSArray<id<TLRepositoryObject>> *_Nullable list))block {
@@ -1010,54 +941,21 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     }
     
     if (factory.isLocal) {
-        id<TLRepositoryObject> object = [self.serviceProvider createObjectWithFactory:dbFactory uuid:[NSUUID UUID] withInitializer:initializer];
-        block(object ? TLBaseServiceErrorCodeSuccess : TLBaseServiceErrorCodeNoStorageSpace, object);
+        id<TLRepositoryObject> object = nil;
+        TLBaseServiceErrorCode errorCode = [self.serviceProvider createObjectWithFactory:dbFactory uuid:[NSUUID UUID] withInitializer:initializer object:&object];
+        block(errorCode, object);
         return;
     }
 
-    int createOptions;
-    switch (accessRights) {
-        case TLRepositoryServiceAccessRightsPublic:
-            createOptions = CREATE_OBJECT_PUBLIC;
-            break;
-
-        case TLRepositoryServiceAccessRightsPrivate:
-        default:
-            createOptions = CREATE_OBJECT_PRIVATE;
-            break;
-
-        case TLRepositoryServiceAccessRightsExclusive:
-            createOptions = CREATE_OBJECT_EXCLUSIVE;
-            break;
-    }
-    BOOL immutable = factory.isImmutable;
-    if (immutable) {
-        createOptions |= CREATE_OBJECT_IMMUTABLE;
-    }
-
-    int64_t now = [[NSDate date] timeIntervalSince1970] * 1000;
-    TLDatabaseIdentifier *tmp = [[TLDatabaseIdentifier alloc] initWithIdentifier:0 factory:dbFactory];
-    id<TLRepositoryObject> object = [factory createObjectWithId:tmp uuid:[NSUUID UUID] creationDate:now name:nil description:nil attributes:nil modificationDate:now];
-    initializer(object);
-
-    NSArray<TLAttributeNameValue *> *attributes = [object attributesWithAll:YES];
-    TLTwincodeInbound *twincodeInbound = [object twincodeInbound];
-    NSUUID *key = twincodeInbound ? twincodeInbound.uuid : nil;
-    NSString *content = [self serializeWithAttributes:attributes];
-    NSNumber *requestId = [TLBaseService newRequestId];
-    @synchronized(self) {
-        self.pendingRequests[requestId] = [[TLCreateObjectRepositoryPendingRequest alloc] initWithFactory:dbFactory immutable:immutable attributes:attributes objectKey:key complete:block];
-    }
-
-    TLCreateObjectIQ *iq = [[TLCreateObjectIQ alloc] initWithSerializer:IQ_CREATE_OBJECT_SERIALIZER requestId:requestId.longLongValue createOptions:createOptions objectSchemaId:schemaId objectSchemaVersion:factory.schemaVersion objectKey:key objectData:content exclusiveContents:nil];
-    [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+    // The objects are no longer stored on the server.
+    block(TLBaseServiceErrorCodeFeatureNotImplemented, nil);
 }
 
 - (BOOL)hasObjectsWithSchemaId:(nonnull NSUUID *)schemaId {
     DDLogVerbose(@"%@ hasObjectsWithSchemaId: %@", LOG_TAG, schemaId);
     
     if (!self.serviceOn) {
-        return false;
+        return NO;
     }
     
     return [self.serviceProvider hasObjectsWithSchemaId:schemaId];
@@ -1079,18 +977,8 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
         return;
     }
 
-    int updateOptions = 0;
-    NSArray<TLAttributeNameValue *> *attributes = [object attributesWithAll:YES];
-    TLTwincodeInbound *twincodeInbound = [object twincodeInbound];
-    NSUUID *key = twincodeInbound ? twincodeInbound.uuid : nil;
-    NSString *content = [self serializeWithAttributes:attributes];
-    NSNumber *requestId = [TLBaseService newRequestId];
-    @synchronized(self) {
-        self.pendingRequests[requestId] = [[TLUpdateObjectRepositoryPendingRequest alloc] initWithObject:object complete:block];
-    }
-
-    TLUpdateObjectIQ *iq = [[TLUpdateObjectIQ alloc] initWithSerializer:IQ_UPDATE_OBJECT_SERIALIZER requestId:requestId.longLongValue updateOptions:updateOptions objectId:[object objectId] objectSchemaId:[identifier schemaId] objectSchemaVersion:[identifier schemaVersion] objectKey:key objectData:content exclusiveContents:nil];
-    [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+    // The objects are no longer stored on the server.
+    block(TLBaseServiceErrorCodeFeatureNotImplemented, nil);
 }
 
 - (void)deleteObjectWithObject:(nonnull id<TLRepositoryObject>)object withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, NSUUID *_Nullable uuid))block {
@@ -1104,18 +992,12 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     // When the object is local only, delete its instance now.
     TLDatabaseIdentifier *identifier = [object identifier];
     if ([identifier isLocal]) {
-
         [self onDeleteObjectWithObject:object complete:block];
         return;
     }
 
-    NSNumber *requestId = [TLBaseService newRequestId];
-    @synchronized(self) {
-        self.pendingRequests[requestId] = [[TLDeleteObjectRepositoryPendingRequest alloc] initWithObject:object complete:block];
-    }
-
-    TLGetObjectIQ *iq = [[TLGetObjectIQ alloc] initWithSerializer:IQ_DELETE_OBJECT_SERIALIZER requestId:requestId.longLongValue objectSchemaId:[identifier schemaId] objectId:[object objectId]];
-    [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+    // The objects are no longer stored on the server.
+    block(TLBaseServiceErrorCodeFeatureNotImplemented, nil);
 }
 
 - (nonnull NSArray<id<TLRepositoryObject>> *)getLocalObjectsWithSupportedSchemaIds:(nonnull NSArray<NSUUID *> *)supportedSchemaIds {
@@ -1150,7 +1032,11 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     
     [factory loadObjectWithObject:repositoryObject name:name description:description attributes:attributes modificationDate:modificationDate];
     
-    [self.serviceProvider updateWithObject:repositoryObject modificationDate:repositoryObject.modificationDate];
+    TLBaseServiceErrorCode errorCode = [self.serviceProvider updateWithObject:repositoryObject modificationDate:modificationDate];
+    if (errorCode != TLBaseServiceErrorCodeSuccess) {
+        DDLogWarn(@"%@ Cannot save restored object %@: %d", LOG_TAG, objectId, errorCode);
+        return nil;
+    }
     
     return repositoryObject;
 }
@@ -1172,12 +1058,13 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
 
 
 - (void)syncObjectAfterRestoreWithTwinlifecontext:(nonnull TLTwinlifeContext *)twinlifeContext object:(nonnull id<TLRepositoryObject>)object withBlock:(nonnull void (^)(TLBaseServiceErrorCode status, _Nullable id<TLRepositoryObject>))block {
-    DDLogVerbose(@"%@: updateObjectAfterRestoreWithObject: %@", LOG_TAG, object);
+    DDLogVerbose(@"%@: syncObjectAfterRestoreWithTwinlifecontext: %@", LOG_TAG, object);
 
     TLRepositoryObjectFactoryImpl *factory = [self.serviceProvider factoryWithSchemaId:object.identifier.schemaId];
     
     if (!factory) {
         DDLogWarn(@"%@ No factory found for schemaId: %@", LOG_TAG, object.identifier.schemaId.UUIDString);
+        block(TLBaseServiceErrorCodeBadRequest, object);
         return;
     }
     
@@ -1191,6 +1078,7 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     
     if (!factory) {
         DDLogWarn(@"%@ No factory found for schemaId: %@", LOG_TAG, object.identifier.schemaId.UUIDString);
+        block(TLBaseServiceErrorCodeBadRequest, object);
         return;
     }
     
@@ -1208,30 +1096,21 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     TLObjectStatImpl *stats;
     TLDatabaseIdentifier *objectId = [object identifier];
     @synchronized(self) {
-        // Stats are frozen, remember the new item in the queue.
+        // Stats are frozen, remember the new item in the queue (a negative value means a simple increment).
         if (self.statQueue) {
-            [self.statQueue addObject:[[TLObjectStatQueue alloc] initWithObject:object statType:statType value:1]];
+            [self.statQueue addObject:[[TLObjectStatQueue alloc] initWithObject:object statType:statType value:-1]];
             return;
         }
         stats = self.objectStats[objectId];
     }
     
     if (!stats) {
-        stats = [self.serviceProvider loadStatWithObject:object];
-        @synchronized (self) {
-            TLObjectStatImpl *lStats = self.objectStats[objectId];
-            if (!lStats && stats) {
-                [self.objectStats setObject:stats forKey:objectId];
-            } else {
-                stats = lStats;
-            }
-        }
+        stats = [self loadStatWithObject:object];
     }
 
     if (stats) {
-        NSArray<TLObjectWeight *> *weights = self.weights[objectId.schemaId];
         @synchronized(self) {
-            [stats incrementWithStatType:statType weights:weights];
+            [stats incrementWithStatType:statType weights:self.weights[objectId.schemaId]];
         }
         [self.serviceProvider updateObjectWithStat:stats];
     }
@@ -1247,30 +1126,21 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     TLObjectStatImpl *stats;
     TLDatabaseIdentifier *objectId = [object identifier];
     @synchronized(self) {
-        // Stats are frozen, remember the new item in the queue.
+        // Stats are frozen, remember the new item in the queue with its value.
         if (self.statQueue) {
-            [self.statQueue addObject:[[TLObjectStatQueue alloc] initWithObject:object statType:statType value:1]];
+            [self.statQueue addObject:[[TLObjectStatQueue alloc] initWithObject:object statType:statType value:value]];
             return;
         }
         stats = self.objectStats[objectId];
     }
     
     if (!stats) {
-        stats = [self.serviceProvider loadStatWithObject:object];
-        @synchronized (self) {
-            TLObjectStatImpl *lStats = self.objectStats[objectId];
-            if (!lStats && stats) {
-                [self.objectStats setObject:stats forKey:objectId];
-            } else {
-                stats = lStats;
-            }
-        }
+        stats = [self loadStatWithObject:object];
     }
 
     if (stats) {
-        NSArray<TLObjectWeight *> *weights = self.weights[objectId.schemaId];
         @synchronized(self) {
-            [stats incrementWithStatType:statType weights:weights value:value];
+            [stats incrementWithStatType:statType weights:self.weights[objectId.schemaId] value:value];
         }
         [self.serviceProvider updateObjectWithStat:stats];
     }
@@ -1426,19 +1296,74 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     return result;
 }
 
-- (nonnull NSString *)serializeWithAttributes:(nonnull NSArray <TLAttributeNameValue *> *)attributes {
-    
-    TLArrayData *arrayData = [[TLArrayData alloc] init];
-    [arrayData addAttributes:attributes];
-    return [arrayData.toXml XMLString];
+- (nonnull TLResult<TLRepositoryContent *> *)createContentWithObject:(nonnull id<TLRepositoryObject>)object type:(int)type attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate {
+    DDLogVerbose(@"%@: createContentWithObject: %@ type: %d attributes: %@ descriptorId: %@ expirationDate: %lld", LOG_TAG, object, type, attributes, descriptorId, expirationDate);
+
+    if (!self.serviceOn) {
+        return [TLResult resultWithErrorCode:TLBaseServiceErrorCodeServiceUnavailable];
+    }
+
+    return [self.serviceProvider createContentWithSubject:object type:type attributes:attributes descriptorId:descriptorId expirationDate:expirationDate];
 }
 
-- (nonnull NSArray<TLAttributeNameValue *> *)deserializeWithContent:(nonnull NSString *)content {
-    
-    TLArrayData *arrayData = [[TLArrayData alloc] init];
-    DDXMLElement *xmlContent = [[DDXMLElement alloc] initWithXMLString:content error:nil];
-    [arrayData parse:xmlContent];
-    return arrayData.attributes;
+- (nonnull TLResult<TLRepositoryContent *> *)createContentWithObject:(nonnull id<TLRepositoryObject>)object type:(int)type data:(nonnull NSData *)data descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate {
+    DDLogVerbose(@"%@: createContentWithObject: %@ type: %d data: %lu bytes descriptorId: %@ expirationDate: %lld", LOG_TAG, object, type, (unsigned long)data.length, descriptorId, expirationDate);
+
+    if (!self.serviceOn) {
+        return [TLResult resultWithErrorCode:TLBaseServiceErrorCodeServiceUnavailable];
+    }
+
+    return [self.serviceProvider createContentWithSubject:object type:type data:data descriptorId:descriptorId expirationDate:expirationDate];
+}
+
+- (TLBaseServiceErrorCode)updateContentWithContent:(nonnull TLRepositoryContent *)content attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes {
+    DDLogVerbose(@"%@: updateContentWithContent: %@ attributes: %@", LOG_TAG, content, attributes);
+
+    if (!self.serviceOn) {
+        return TLBaseServiceErrorCodeServiceUnavailable;
+    }
+
+    return [self.serviceProvider updateContentWithContent:content attributes:attributes];
+}
+
+- (TLBaseServiceErrorCode)updateContentWithContent:(nonnull TLRepositoryContent *)content data:(nonnull NSData *)data {
+    DDLogVerbose(@"%@: updateContentWithContent: %@ data: %lu bytes", LOG_TAG, content, (unsigned long)data.length);
+
+    if (!self.serviceOn) {
+        return TLBaseServiceErrorCodeServiceUnavailable;
+    }
+
+    return [self.serviceProvider updateContentWithContent:content data:data];
+}
+
+- (TLBaseServiceErrorCode)deleteContentWithContent:(nonnull TLRepositoryContent *)content {
+    DDLogVerbose(@"%@: deleteContentWithContent: %@", LOG_TAG, content);
+
+    if (!self.serviceOn) {
+        return TLBaseServiceErrorCodeServiceUnavailable;
+    }
+
+    return [self.serviceProvider deleteContentWithContent:content];
+}
+
+- (nonnull TLResult<TLRepositoryContent *> *)getContentWithSubject:(nonnull id<TLRepositoryObject>)subject contentId:(int64_t)contentId {
+    DDLogVerbose(@"%@: getContentWithSubject: %@ contentId: %lld", LOG_TAG, subject, contentId);
+
+    if (!self.serviceOn) {
+        return [TLResult resultWithErrorCode:TLBaseServiceErrorCodeServiceUnavailable];
+    }
+
+    return [self.serviceProvider getContentWithSubject:subject contentId:contentId];
+}
+
+- (nonnull NSArray<TLRepositoryContent *> *)listContentsWithSubject:(nonnull id<TLRepositoryObject>)subject beforeTimestamp:(int64_t)beforeTimestamp maxCount:(int)maxCount {
+    DDLogVerbose(@"%@: listContentsWithSubject: %@ beforeTimestamp: %lld maxCount: %d", LOG_TAG, subject, beforeTimestamp, maxCount);
+
+    if (!self.serviceOn) {
+        return [NSArray array];
+    }
+
+    return [self.serviceProvider listContentsWithSubject:subject beforeTimestamp:beforeTimestamp maxCount:maxCount];
 }
 
 - (void)notifyInvalidWithObject:(nonnull id<TLRepositoryObject>)object {
@@ -1453,136 +1378,16 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     }
 }
 
-#pragma mark - TLRepositoryServiceImpl
-
-- (void)onGetObjectWithIQ:(nonnull TLBinaryPacketIQ *)iq {
-    DDLogVerbose(@"%@ onGetObjectWithIQ: %@", LOG_TAG, iq);
-
-    if (![iq isKindOfClass:[TLOnGetObjectIQ class]]) {
-        return;
-    }
-    
-    [self receivedBinaryIQ:iq];
-
-    TLOnGetObjectIQ *onGetObjectIQ = (TLOnGetObjectIQ *)iq;
-    NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLGetObjectRepositoryPendingRequest *request;
-    @synchronized (self) {
-        request = (TLGetObjectRepositoryPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
-            return;
-        }
-
-        [self.pendingRequests removeObjectForKey:lRequestId];
-    }
-
-    // BOOL immutable = (onGetObjectIQ.objectFlags & CREATE_OBJECT_IMMUTABLE) != 0;
-    NSArray<TLAttributeNameValue *> *attributes = [self deserializeWithContent:onGetObjectIQ.objectData];
-    if (!attributes) {
-        attributes = [[NSArray alloc] init];
-    }
-    id<TLRepositoryObject> object = [self.serviceProvider importObjectWithFactory:request.factory uuid:request.objectId creationDate:onGetObjectIQ.creationDate attributes:attributes objectKey:onGetObjectIQ.objectKey];
-
-    request.complete(object ? TLBaseServiceErrorCodeSuccess : TLBaseServiceErrorCodeNoStorageSpace, object);
-}
-
-- (void)onCreateObjectWithIQ:(nonnull TLBinaryPacketIQ *)iq {
-    DDLogVerbose(@"%@ onCreateObjectWithIQ: %@", LOG_TAG, iq);
-
-    if (![iq isKindOfClass:[TLOnCreateObjectIQ class]]) {
-        return;
-    }
-    
-    [self receivedBinaryIQ:iq];
-
-    TLOnCreateObjectIQ *onCreateObjectIQ = (TLOnCreateObjectIQ *)iq;
-    NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLCreateObjectRepositoryPendingRequest *request;
-    @synchronized (self) {
-        request = (TLCreateObjectRepositoryPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
-            return;
-        }
-
-        [self.pendingRequests removeObjectForKey:lRequestId];
-    }
-
-    id<TLRepositoryObject> object = [self.serviceProvider importObjectWithFactory:request.factory uuid:onCreateObjectIQ.objectId creationDate:onCreateObjectIQ.creationDate attributes:request.attributes objectKey:request.objectKey];
-
-    request.complete(object ? TLBaseServiceErrorCodeSuccess : TLBaseServiceErrorCodeNoStorageSpace, object);
-}
-
-- (void)onUpdateObjectWithIQ:(nonnull TLBinaryPacketIQ *)iq {
-    DDLogVerbose(@"%@ onUpdateObjectWithIQ: %@", LOG_TAG, iq);
-
-    if (![iq isKindOfClass:[TLOnUpdateObjectIQ class]]) {
-        return;
-    }
-    
-    [self receivedBinaryIQ:iq];
-
-    TLOnUpdateObjectIQ *onUpdateObjectIQ = (TLOnUpdateObjectIQ *)iq;
-    NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLUpdateObjectRepositoryPendingRequest *request;
-    @synchronized (self) {
-        request = (TLUpdateObjectRepositoryPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
-            return;
-        }
-
-        [self.pendingRequests removeObjectForKey:lRequestId];
-    }
-
-    [self onUpdateObjectWithObject:request.object modificationDate:onUpdateObjectIQ.modificationDate complete:request.complete];
-}
-
-- (void)onListObjectWithIQ:(nonnull TLBinaryPacketIQ *)iq {
-    DDLogVerbose(@"%@ onListObjectWithIQ: %@", LOG_TAG, iq);
-
-    if (![iq isKindOfClass:[TLOnListObjectIQ class]]) {
-        return;
-    }
-    
-    [self receivedBinaryIQ:iq];
-
-    TLOnListObjectIQ *onListObjectIQ = (TLOnListObjectIQ *)iq;
-    NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLListObjectRepositoryPendingRequest *request;
-    @synchronized (self) {
-        request = (TLListObjectRepositoryPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
-            return;
-        }
-
-        [self.pendingRequests removeObjectForKey:lRequestId];
-    }
-
-    request.complete(TLBaseServiceErrorCodeSuccess, onListObjectIQ.objectIds);
-}
-
-- (void)onDeleteObjectWithIQ:(nonnull TLBinaryPacketIQ *)iq {
-    DDLogVerbose(@"%@ onDeleteObjectWithIQ: %@", LOG_TAG, iq);
-
-    [self receivedBinaryIQ:iq];
-
-    NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLDeleteObjectRepositoryPendingRequest *request;
-    @synchronized (self) {
-        request = (TLDeleteObjectRepositoryPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
-            return;
-        }
-
-        [self.pendingRequests removeObjectForKey:lRequestId];
-    }
-    
-    [self onDeleteObjectWithObject:request.object complete:request.complete];
-}
+#pragma mark - Private methods
 
 - (void)onDeleteObjectWithObject:(nonnull id<TLRepositoryObject>)object complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, NSUUID *_Nullable uuid))complete {
     DDLogVerbose(@"%@ onDeleteObjectWithObject: %@", LOG_TAG, object);
     
-    [self.serviceProvider deleteObject:object];
+    TLBaseServiceErrorCode errorCode = [self.serviceProvider deleteObject:object];
+    if (errorCode != TLBaseServiceErrorCodeSuccess) {
+        complete(errorCode, nil);
+        return;
+    }
 
     NSUUID *objectId = [object objectId];
     complete(TLBaseServiceErrorCodeSuccess, objectId);
@@ -1595,10 +1400,14 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     }
 }
 
-- (void)onUpdateObjectWithObject:(nonnull id<TLRepositoryObject>)object modificationDate:(int64_t)modificationDate complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, id<TLRepositoryObject> _Nullable object))complete{
-    DDLogVerbose(@"%@ onUpdateObjectWithObject: %@", LOG_TAG, object);
+- (void)onUpdateObjectWithObject:(nonnull id<TLRepositoryObject>)object modificationDate:(int64_t)modificationDate complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, id<TLRepositoryObject> _Nullable object))complete {
+    DDLogVerbose(@"%@ onUpdateObjectWithObject: %@ modificationDate: %lld", LOG_TAG, object, modificationDate);
 
-    [self.serviceProvider updateWithObject:object modificationDate:modificationDate];
+    TLBaseServiceErrorCode errorCode = [self.serviceProvider updateWithObject:object modificationDate:modificationDate];
+    if (errorCode != TLBaseServiceErrorCodeSuccess) {
+        complete(errorCode, nil);
+        return;
+    }
     
     complete(TLBaseServiceErrorCodeSuccess, object);
 
@@ -1611,57 +1420,24 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     }
 }
 
-- (void)onErrorWithErrorPacket:(nonnull TLBinaryErrorPacketIQ *)errorPacketIQ {
-    DDLogVerbose(@"%@ onErrorWithErrorPacket: %@", LOG_TAG, errorPacketIQ);
-    
-    int64_t requestId = errorPacketIQ.requestId;
-    TLBaseServiceErrorCode errorCode = errorPacketIQ.errorCode;
-    NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
-    TLRepositoryPendingRequest *request;
+/// Load the object stats from the database and put them in the cache unless another thread did it first.
+- (nullable TLObjectStatImpl *)loadStatWithObject:(nonnull id<TLRepositoryObject>)object {
+    DDLogVerbose(@"%@ loadStatWithObject: %@", LOG_TAG, object);
 
-    [self receivedBinaryIQ:errorPacketIQ];
-    @synchronized(self) {
-        request = self.pendingRequests[lRequestId];
-        if (!request) {
-            return;
-        }
-
-        [self.pendingRequests removeObjectForKey:lRequestId];
+    TLObjectStatImpl *stats = [self.serviceProvider loadStatWithObject:object];
+    if (!stats) {
+        return nil;
     }
-
-    // The object no longer exists on the server, remove it from our local database.
-    if ([request isKindOfClass:[TLGetObjectRepositoryPendingRequest class]]) {
-        TLGetObjectRepositoryPendingRequest *getPendingRequest = (TLGetObjectRepositoryPendingRequest *)request;
-
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
-            [self.serviceProvider deleteWithUUID:getPendingRequest.objectId];
+    TLDatabaseIdentifier *objectId = [object identifier];
+    @synchronized (self) {
+        TLObjectStatImpl *lStats = self.objectStats[objectId];
+        if (lStats) {
+            return lStats;
         }
-        getPendingRequest.complete(errorCode, nil);
-
-    } else if ([request isKindOfClass:[TLUpdateObjectRepositoryPendingRequest class]]) {
-        TLUpdateObjectRepositoryPendingRequest *updatePendingRequest = (TLUpdateObjectRepositoryPendingRequest *)request;
-
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
-            [self.serviceProvider deleteWithObject:updatePendingRequest.object];
-        }
-        updatePendingRequest.complete(errorCode, nil);
-
-    } else if ([request isKindOfClass:[TLDeleteObjectRepositoryPendingRequest class]]) {
-        TLDeleteObjectRepositoryPendingRequest *deletePendingRequest = (TLDeleteObjectRepositoryPendingRequest *)request;
-
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
-            [self.serviceProvider deleteWithObject:deletePendingRequest.object];
-        }
-        deletePendingRequest.complete(errorCode, nil);
-
-    } else if ([request isKindOfClass:[TLListObjectRepositoryPendingRequest class]]) {
-        TLListObjectRepositoryPendingRequest *listPendingRequest = (TLListObjectRepositoryPendingRequest *)request;
-
-        listPendingRequest.complete(errorCode, nil);
+        [self.objectStats setObject:stats forKey:objectId];
     }
+    return stats;
 }
-
-#pragma mark - Private methods
 
 - (void)flushQueueStats {
     DDLogVerbose(@"%@ flushQueueStats", LOG_TAG);
@@ -1673,7 +1449,7 @@ static NSUUID *OBJECT_STAT_SCHEMA_ID = nil;
     }
     if (queue) {
         for (TLObjectStatQueue *item in queue) {
-            if (item.value > 0) {
+            if (item.value >= 0) {
                 [self incrementStatWithObject:item.object statType:item.kind value:item.value];
             } else {
                 [self incrementStatWithObject:item.object statType:item.kind];

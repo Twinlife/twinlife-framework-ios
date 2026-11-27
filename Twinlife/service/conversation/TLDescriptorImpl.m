@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -25,6 +25,7 @@
 #import "TLObjectDescriptorImpl.h"
 #import "TLTwincodeDescriptorImpl.h"
 #import "TLVideoDescriptorImpl.h"
+#import "TLConversationServiceProvider.h"
 
 /**
  * <pre>
@@ -250,6 +251,36 @@ static const int ddLogLevel = DDLogLevelWarning;
 #undef LOG_TAG
 #define LOG_TAG @"TLDescriptor"
 
+/// Restore a string field appended by appendString:value:.  A '\' which is not followed by 'n' or '\'
+/// is kept as is to read the content saved before the string fields were escaped.
+static NSString *unescapeString(NSString *value) {
+
+    if ([value rangeOfString:@"\\"].location == NSNotFound) {
+        return value;
+    }
+
+    const NSUInteger length = value.length;
+    NSMutableString *result = [[NSMutableString alloc] initWithCapacity:length];
+    for (NSUInteger i = 0; i < length; i++) {
+        const unichar c = [value characterAtIndex:i];
+        if (c == '\\' && i + 1 < length) {
+            const unichar next = [value characterAtIndex:i + 1];
+            if (next == 'n') {
+                [result appendString:@"\n"];
+                i++;
+                continue;
+            }
+            if (next == '\\') {
+                [result appendString:@"\\"];
+                i++;
+                continue;
+            }
+        }
+        [result appendFormat:@"%C", c];
+    }
+    return result;
+}
+
 @implementation TLDescriptor
 
 + (nullable NSArray<NSString *> *)extractWithContent:(nullable NSString *)content {
@@ -276,7 +307,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         return defaultValue;
     }
     
-    return args[position];
+    return unescapeString(args[position]);
 }
 
 + (double)extractDoubleWithArgs:(nullable NSArray<NSString *> *)args position:(int)position defaultValue:(double)defaultValue {
@@ -296,6 +327,31 @@ static const int ddLogLevel = DDLogLevelWarning;
     
     NSUUID *result = [[NSUUID alloc] initWithUUIDString:args[position]];
     return result ? result : defaultValue;
+}
+
++ (void)appendString:(nonnull NSMutableString *)string value:(nullable NSString *)value {
+    DDLogVerbose(@"%@ appendString: %@ value: %@", LOG_TAG, string, value);
+
+    if (!value) {
+        return;
+    }
+
+    if ([value rangeOfString:@"\\"].location == NSNotFound && [value rangeOfString:DESCRIPTOR_FIELD_SEPARATOR].location == NSNotFound) {
+        [string appendString:value];
+        return;
+    }
+
+    const NSUInteger length = value.length;
+    for (NSUInteger i = 0; i < length; i++) {
+        const unichar c = [value characterAtIndex:i];
+        if (c == '\n') {
+            [string appendString:@"\\n"];
+        } else if (c == '\\') {
+            [string appendString:@"\\\\"];
+        } else {
+            [string appendFormat:@"%C", c];
+        }
+    }
 }
 
 + (nullable TLDescriptor *)extractDescriptorWithContent:(nullable NSData *)content serializerFactory:(nonnull TLSerializerFactory *)serializerFactory timestamps:(nullable NSData *)timestamps twincodeOutboundId:(nonnull NSUUID *)twincodeOutboundId sequenceId:(int64_t)sequenceId createdTimestamp:(int64_t)createdTimestamp {
@@ -562,7 +618,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (NSUInteger)hash {
 
     NSUInteger result = 17;
-    result = 31 * result + self.descriptorId.id;
+    result = 31 * result + [self.descriptorId.twincodeOutboundId hash];
     result = 31 * result + (NSUInteger)(self.descriptorId.sequenceId ^ (self.descriptorId.sequenceId >> 32));
     return result;
 }
@@ -806,6 +862,11 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (TLPermissionType)permission {
     
     return TLPermissionTypeNone;
+}
+
+- (int)descriptorCode {
+    
+    return [TLConversationServiceProvider fromDescriptorType:[self getType]];
 }
 
 - (nullable TLDescriptor *)createForwardWithDescriptorId:(nonnull TLDescriptorId *)descriptorId conversationId:(int64_t)conversationId expireTimeout:(int64_t)expireTimeout sendTo:(nullable NSUUID *)sendTo copyAllowed:(BOOL)copyAllowed {

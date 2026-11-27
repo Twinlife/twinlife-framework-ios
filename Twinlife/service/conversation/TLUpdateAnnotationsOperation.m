@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023-2025 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -67,11 +67,15 @@ static const int UPDATE_ANNOTATIONS_OPERATION_SCHEMA_VERSION_1 = 1;
 - (TLBaseServiceErrorCode)executeWithConnection:(nonnull TLConversationConnection *)connection {
     DDLogVerbose(@"%@ executeWithConnection: %@", LOG_TAG, connection);
 
-    if (![connection isSupportedWithMajorVersion:CONVERSATION_SERVICE_MAJOR_VERSION_2 minorVersion:CONVERSATION_SERVICE_MINOR_VERSION_14]) {
+    TLDescriptor *descriptor = [connection loadDescriptorWithId:self.descriptor];
+    if (!descriptor || descriptor.deletedTimestamp > 0 || [descriptor isExpired]) {
         return TLBaseServiceErrorCodeExpired;
     }
 
-    TLDescriptor *descriptor = [connection loadDescriptorWithId:self.descriptor];
+    // If annotations are not supported, finish the operation.
+    if (![connection isSupportedWithMajorVersion:CONVERSATION_SERVICE_MAJOR_VERSION_2 minorVersion:CONVERSATION_SERVICE_MINOR_VERSION_14]) {
+        return TLBaseServiceErrorCodeFeatureNotSupportedByPeer;
+    }
 
     // For this version, we only send our own annotations.  They are all associated with the same twincode.
     int64_t requestId = [TLTwinlife newRequestId];

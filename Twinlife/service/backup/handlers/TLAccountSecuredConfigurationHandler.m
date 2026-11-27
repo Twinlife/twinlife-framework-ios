@@ -109,7 +109,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     return self;
 }
 
-- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder {
+- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder snapshot:(nonnull TLBackupSnapshot *)snapshot {
     DDLogVerbose(@"%@ backupWithBinaryEncoder: %@", LOG_TAG, encoder);
 
     NSData *secureConfig = [TLAccountServiceSecuredConfiguration exportWithSerializerFactory:self.twinlife.serializerFactory version:4];

@@ -300,11 +300,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     BOOL data = (offer & OFFER_DATA) != 0;
     BOOL audio = (offer & OFFER_AUDIO) != 0;
     BOOL video = (offer & OFFER_VIDEO) != 0;
-    BOOL videoBell = (offer & OFFER_VIDEO_BELL) != 0;
     BOOL group = (offer & OFFER_GROUP_CALL) != 0;
     BOOL transfer = (offer & OFFER_TRANSFER) != 0;
+    BOOL transferTakeCall = transfer && (offer & OFFER_TRANSFER_TAKE_CALL) != 0;
     
-    return [[TLOffer alloc] initWithAudio:audio video:video videoBell:videoBell data:data group:group transfer:transfer version:version];
+    return [[TLOffer alloc] initWithAudio:audio video:video data:data group:group transfer:transfer transferTakeCall:transferTakeCall version:version];
 }
 
 + (TLOfferToReceive *)createOfferToReceiveWithOffer:(int)offer {
@@ -552,14 +552,14 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     if (offer.data) {
         offerValue |= OFFER_DATA;
     }
-    if (offer.videoBell) {
-        offerValue |= OFFER_VIDEO_BELL;
-    }
     if (offer.group) {
         offerValue |= OFFER_GROUP_CALL;
     }
     if (offer.transfer) {
         offerValue |= OFFER_TRANSFER;
+        if (offer.transferTakeCall) {
+            offerValue |= OFFER_TRANSFER_TAKE_CALL;
+        }
     }
     if ([sdp isCompressed]) {
         offerValue |= OFFER_COMPRESSED;
@@ -608,14 +608,14 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     if (offer.data) {
         offerValue |= OFFER_DATA;
     }
-    if (offer.videoBell) {
-        offerValue |= OFFER_VIDEO_BELL;
-    }
     if (offer.group) {
         offerValue |= OFFER_GROUP_CALL;
     }
     if (offer.transfer) {
         offerValue |= OFFER_TRANSFER;
+        if (offer.transferTakeCall) {
+            offerValue |= OFFER_TRANSFER_TAKE_CALL;
+        }
     }
     if ([sdp isCompressed]) {
         offerValue |= OFFER_COMPRESSED;

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2014-2024 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -7,16 +7,15 @@
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #include <stdatomic.h>
-#import <WebRTC/RTCMacros.h>
 
 #import "TLBaseService.h"
 #import "TLTwinlifeImpl.h"
 #import "TLJobService.h"
-
-@class RTC_OBJC_TYPE(RTCHostname);
+#import "TLDatabaseService.h"
 
 // TBD duplicate information
 static NSString * _Nonnull SERVICE_NAMES[] = {
@@ -50,27 +49,6 @@ static NSString * _Nonnull SERVICE_NAMES[] = {
 @end
 
 //
-// Interface: TLBaseServiceImplConfiguration ()
-//
-
-@interface TLBaseServiceImplConfiguration : NSObject
-
-@property int maxSentFrameSize;
-@property int maxSentFrameRate;
-@property int maxReceivedFrameSize;
-@property int maxReceivedFrameRate;
-@property (nonnull) NSArray<TLTurnServer *> *turnServers;
-@property (nonnull) NSArray<RTC_OBJC_TYPE(RTCHostname) *> *hostnames;
-@property (nullable) NSString *features;
-@property (nullable) NSUUID *environmentId;
-
-- (nonnull instancetype)init;
-
-- (BOOL)isUpdatedConfiguration:(nonnull TLBaseServiceImplConfiguration *)configuration;
-
-@end
-
-//
 // Interface: TLBaseService ()
 //
 
@@ -78,8 +56,9 @@ static NSString * _Nonnull SERVICE_NAMES[] = {
 @class TLAttributeNameValue;
 @class TLDataInputStream;
 @class TLServerConnection;
+@class TLConfiguration;
 
-@interface TLBaseService ()<TLJob>
+@interface TLBaseService ()<TLJob, TLDatabaseServiceObserver>
 
 @property (nonnull) TLTwinlife *twinlife;
 
@@ -120,7 +99,7 @@ static NSString * _Nonnull SERVICE_NAMES[] = {
 
 - (void)onConfigure;
 
-- (void)onUpdateConfigurationWithConfiguration:(nonnull TLBaseServiceImplConfiguration *)configuration;
+- (void)onUpdateConfigurationWithConfiguration:(nonnull TLConfiguration *)configuration;
 
 - (void)onDestroy;
 

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -82,42 +82,92 @@
     return self;
 }
 
+- (TLConversationServiceOperationRank)getRank {
+
+    switch (self.type) {
+        case TLConversationServiceOperationTypeInvokeJoinGroup:
+        case TLConversationServiceOperationTypeInvokeLeaveGroup:
+        case TLConversationServiceOperationTypeInvokeAddMember:
+        case TLConversationServiceOperationTypeInvokeRosterRemove:
+            return TLConversationServiceOperationRankInvoke;
+
+        case TLConversationServiceOperationTypeSynchronizeConversation:
+            return TLConversationServiceOperationRankSynchronize;
+
+        case TLConversationServiceOperationTypePushFile:
+            return TLConversationServiceOperationRankFiles;
+
+        default:
+            return TLConversationServiceOperationRankMessages;
+    }
+}
+
+- (int)operationCode {
+
+    // Use a fix mapping to make sure we don't rely on the Enum order.
+    switch (self.type) {
+        case TLConversationServiceOperationTypeResetConversation:
+            return 0;
+        case TLConversationServiceOperationTypeSynchronizeConversation:
+            return 1;
+        case TLConversationServiceOperationTypePushObject:
+            return 2;
+        case TLConversationServiceOperationTypePushTransientObject:
+            return 3;
+        case TLConversationServiceOperationTypePushFile:
+            return 4;
+        case TLConversationServiceOperationTypeUpdateDescriptorTimestamp:
+            return 5;
+        case TLConversationServiceOperationTypeInviteGroup:
+            return 6;
+        case TLConversationServiceOperationTypeWithdrawInviteGroup:
+            return 7;
+        case TLConversationServiceOperationTypeJoinGroup:
+            return 8;
+        case TLConversationServiceOperationTypeLeaveGroup:
+            return 9;
+        case TLConversationServiceOperationTypeUpdateGroupMember:
+            return 10;
+        case TLConversationServiceOperationTypePushGeolocation:
+            return 11;
+        case TLConversationServiceOperationTypePushTwincode:
+            return 12;
+        case TLConversationServiceOperationTypePushCommand:
+            return 13;
+        case TLConversationServiceOperationTypeUpdateAnnotations:
+            return 14;
+        case TLConversationServiceOperationTypeInvokeJoinGroup: // Added 2024-09-09
+            return 15;
+        case TLConversationServiceOperationTypeInvokeLeaveGroup:
+            return 16;
+        case TLConversationServiceOperationTypeInvokeAddMember:
+            return 17;
+        case TLConversationServiceOperationTypeUpdateObject: // Added 2025-05-21
+            return 18;
+        case TLConversationServiceOperationTypePushPoll:
+            return 19;
+        case TLConversationServiceOperationTypeInvokeRosterRemove: // Added 2026-04-09
+            return 20;
+        case TLConversationServiceOperationTypePushContactShare: // Added 2026-07-10
+            return 21;
+        case TLConversationServiceOperationTypeAnswerContactShare: // Added 2026-07-10
+            return 22;
+        case TLConversationServiceOperationTypePluginOperation: // Added 2026-10-06
+            return 23;
+    }
+    return 0;
+}
+
 - (NSComparisonResult)compareWithOperation:(nonnull TLConversationServiceOperation *)operation {
 
-    if (self.type == operation.type) {
-        // Order by operation id when types are identical.
-        if (self.id == operation.id) {
-            return NSOrderedSame;
-        }
-        return self.id < operation.id ? NSOrderedAscending : NSOrderedDescending;
+    // Order the operations according to their rank: invoke first, then synchronize, messages and files.
+    TLConversationServiceOperationRank rank1 = [self getRank];
+    TLConversationServiceOperationRank rank2 = [operation getRank];
+    if (rank1 != rank2) {
+        return rank1 < rank2 ? NSOrderedAscending : NSOrderedDescending;
     }
 
-    // Put invoke operations first (before synchronize).
-    if (self.type >= TLConversationServiceOperationTypeInvokeJoinGroup) {
-        return NSOrderedAscending;
-    }
-    if (operation.type >= TLConversationServiceOperationTypeInvokeJoinGroup) {
-        return NSOrderedDescending;
-    }
-
-    // Put Synchronize operation first.
-    if (self.type == TLConversationServiceOperationTypeSynchronizeConversation) {
-        return NSOrderedAscending;
-    }
-    if (operation.type == TLConversationServiceOperationTypeSynchronizeConversation) {
-        return NSOrderedDescending;
-    }
-
-
-    // Put file operations last but not after a reset conversation.
-    if (self.type == TLConversationServiceOperationTypePushFile && operation.type != TLConversationServiceOperationTypeResetConversation) {
-        return NSOrderedDescending;
-    }
-    if (self.type != TLConversationServiceOperationTypeResetConversation && operation.type == TLConversationServiceOperationTypePushFile) {
-        return NSOrderedAscending;
-    }
-
-    // Types are different but of equivalent, order by operation id.
+    // Order by operation id when ranks are identical.
     if (self.id == operation.id) {
         return NSOrderedSame;
     }
@@ -154,6 +204,11 @@
 - (TLBaseServiceErrorCode)executeInvokeWithConversation:(nonnull TLConversationImpl *)conversationImpl conversationService:(nonnull TLConversationService *)conversationService {
     
     return TLBaseServiceErrorCodeSuccess;
+}
+
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor {
+
+    return NO;
 }
 
 - (void)appendTo:(NSMutableString*)string {

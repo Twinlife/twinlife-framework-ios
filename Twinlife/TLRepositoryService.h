@@ -13,6 +13,7 @@
 
 #import "TLBaseService.h"
 #import "TLDatabase.h"
+#import "TLResult.h"
 
 @class TLAttributeNameValue;
 @class TLTwincodeInbound;
@@ -21,6 +22,7 @@
 @class TLFilter;
 @class TLTwinlife;
 @class TLTwinlifeContext;
+@class TLDescriptorId;
 
 typedef enum {
     TLRepositoryServiceAccessRightsPrivate,
@@ -118,6 +120,7 @@ typedef enum {
 @property (nullable) TLTwincodeInbound *twincodeInbound;
 @property (nullable) TLTwincodeOutbound *twincodeOutbound;
 @property (nullable) TLTwincodeOutbound *peerTwincodeOutbound;
+@property (readonly) int64_t creationDate;
 @property int64_t modificationDate;
 
 - (nonnull NSString *)name;
@@ -254,6 +257,38 @@ typedef enum {
 @end
 
 //
+// Interface: TLRepositoryContent
+//
+
+/**
+ * A content that can be associated with a repository object:
+ * - the content type is used to differentiate different contents associated to the same object,
+ * - the content may have an expiration date and after the deadline it is removed,
+ * - the content itself may be represented as a list of name/value pairs, or, as a binary
+ *   raw content whose interpretation is specific to the content type.
+ * - the content is always local to the application and stored in the SQLCipher database.
+ */
+@interface TLRepositoryContent : NSObject
+
+/// The internal database identifier.  This is unique across all database objects.
+@property (readonly) int64_t id;
+@property (readonly, nonnull) id<TLRepositoryObject> subject;
+@property (readonly) int type;
+@property (readonly) int64_t creationDate;
+@property (readonly) int64_t expirationDate;
+@property (readonly, nullable) TLDescriptorId *descriptorId;
+
+- (int64_t)modificationDate;
+
+/// The content represented as a list of attributes (nil when the content is a raw content).
+- (nullable NSArray<TLAttributeNameValue *> *)attributes;
+
+/// The raw content (nil when the content is a list of attributes).
+- (nullable NSData *)content;
+
+@end
+
+//
 // Interface: TLRepositoryService
 //
 
@@ -296,5 +331,46 @@ typedef enum {
 - (void)setWeightTableWithSchemaId:(nonnull NSUUID *)schemaId weights:(nonnull NSArray<TLObjectWeight *> *)weights;
 
 - (TLBaseServiceErrorCode)saveAttributesWithObject:(nonnull id<TLRepositoryObject>)object;
+
+/// Create a content represented by a list of attributes or an array of bytes for a given repository object.
+/// The repository object may have several contents identified by a type.  The optional expiration
+/// date allows to delete these contents when the deadline is passed.  When the repository object is
+/// deleted, the associated contents are also deleted.
+/// @param object the repository object.
+/// @param type the content type (free integer whose meaning is specific to the repository object).
+/// @param attributes the list of attributes to save in the content.
+/// @param descriptorId the optional descriptor id.
+/// @param expirationDate when > 0, the expiration date.
+/// @return the content object or an error code.
+- (nonnull TLResult<TLRepositoryContent *> *)createContentWithObject:(nonnull id<TLRepositoryObject>)object type:(int)type attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate;
+
+- (nonnull TLResult<TLRepositoryContent *> *)createContentWithObject:(nonnull id<TLRepositoryObject>)object type:(int)type data:(nonnull NSData *)data descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate;
+
+/// Update the repository content with a new list of attributes or a new raw content.
+/// @param content the content to update.
+/// @param attributes the new list of attributes.
+/// @return SUCCESS if the operation succeeded or an error code.
+- (TLBaseServiceErrorCode)updateContentWithContent:(nonnull TLRepositoryContent *)content attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes;
+
+- (TLBaseServiceErrorCode)updateContentWithContent:(nonnull TLRepositoryContent *)content data:(nonnull NSData *)data;
+
+/// Delete the repository content.
+/// @param content the content to delete.
+/// @return SUCCESS if the operation succeeded or an error code.
+- (TLBaseServiceErrorCode)deleteContentWithContent:(nonnull TLRepositoryContent *)content;
+
+/// Get the content from its database identifier.
+/// @param subject the repository subject for which to retrieve the content.
+/// @param contentId the content identifier.
+/// @return the content or an error code.
+- (nonnull TLResult<TLRepositoryContent *> *)getContentWithSubject:(nonnull id<TLRepositoryObject>)subject contentId:(int64_t)contentId;
+
+/// Get the list of contents for a repository subject and before the given creation date.
+/// The expired contents are not returned.
+/// @param subject the repository subject for which to retrieve the content.
+/// @param beforeTimestamp when > 0, filter to return contents created before the given timestamp.
+/// @param maxCount the max number of contents to return.
+/// @return the list of contents.
+- (nonnull NSArray<TLRepositoryContent *> *)listContentsWithSubject:(nonnull id<TLRepositoryObject>)subject beforeTimestamp:(int64_t)beforeTimestamp maxCount:(int)maxCount;
 
 @end

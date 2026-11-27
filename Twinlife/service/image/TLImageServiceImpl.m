@@ -5,6 +5,7 @@
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import <CocoaLumberjack.h>
@@ -44,6 +45,11 @@
 #define MAX_IMAGE_SIZE     (4*1024*1024) // 4Mb PNG/JPG file max
 #define IMAGE_JPEG_QUALITY 0.9
 
+// Delay (in seconds) before retrying an upload after a server error and maximum number of
+// consecutive errors after which the upload is suspended until the next sign in.
+#define UPLOAD_RETRY_DELAY (30.0)
+#define MAX_UPLOAD_ERRORS  3
+
 // Send 2 PutImageIQ and queue the others until we get a response and then proceed with sending more.
 // - if the value is too big, this delays the execution of other operations (creation and update of twincode),
 // - if the value is too small (min is 1), sending the image will take more time.
@@ -56,7 +62,7 @@ static const int ddLogLevel = DDLogLevelVerbose;
 static const int ddLogLevel = DDLogLevelWarning;
 #endif
 
-#define IMAGE_SERVICE_VERSION @"2.0.3"
+#define IMAGE_SERVICE_VERSION @"2.0.4"
 
 static TLBinaryPacketIQSerializer *IQ_COPY_IMAGE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_CREATE_IMAGE_SERIALIZER = nil;
@@ -96,6 +102,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_PUT_IMAGE_SERIALIZER = nil;
 @property BOOL checkUpload;
 @property (weak, nullable) TLJobId *uploadJob;
 @property int64_t uploadChunkSize;
+@property int uploadErrorCount;
 @property (nullable) TLUploadImagePendingRequest *uploadRequest;
 
 /// Cache for the thumbnail and cache for large images.  The NSCache is thread safe.
@@ -105,6 +112,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_PUT_IMAGE_SERIALIZER = nil;
 + (void)initialize;
 
 - (void)backgroundUpload;
+- (void)scheduleUploadRetry;
+- (BOOL)uploadImageWithInfo:(nonnull TLUploadInfo *)uploadInfo path:(nonnull NSString *)path kind:(TLImageServiceKind)kind serverChunkSize:(int64_t)serverChunkSize;
+- (void)failGetImageWithRequestId:(nonnull NSNumber *)requestId request:(nonnull TLGetImagePendingRequest *)request removed:(BOOL)removed errorCode:(TLBaseServiceErrorCode)errorCode;
+- (void)deleteLocalImageWithRequest:(nonnull TLDeleteImagePendingRequest *)request;
+- (void)deleteTemporaryFilesWithNormalPath:(nullable NSString *)normalPath largePath:(nullable NSString *)largePath;
 
 @end
 
@@ -345,7 +357,7 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
                 [sha appendData:imageLargeSha];
             }
         }
-        _imageShas = imageSha;
+        _imageShas = sha;
     }
     return self;
 }
@@ -429,7 +441,7 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     
     self = [super initWithTwinlife:twinlife];
     
-    _serviceProvider = [[TLImageServiceProvider alloc] initWithService:self database:twinlife.databaseService];
+    _serviceProvider = [[TLImageServiceProvider alloc] initWithObserver:self database:twinlife.databaseService];
     _pendingRequests = [[NSMutableDictionary alloc] init];
     _thumbnailCache = [[NSCache alloc] init];
     _imageCache = [[NSCache alloc] init];
@@ -469,8 +481,10 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     DDLogVerbose(@"%@ configure: %@", LOG_TAG, baseServiceConfiguration);
     
     TLImageServiceConfiguration* imageServiceConfiguration = [[TLImageServiceConfiguration alloc] init];
-    TLImageServiceConfiguration* serviceConfiguration = (TLImageServiceConfiguration *) baseServiceConfiguration;
-    imageServiceConfiguration.serviceOn = serviceConfiguration.isServiceOn;
+    if ([baseServiceConfiguration isKindOfClass:[TLImageServiceConfiguration class]]) {
+        TLImageServiceConfiguration* serviceConfiguration = (TLImageServiceConfiguration *) baseServiceConfiguration;
+        imageServiceConfiguration.serviceOn = serviceConfiguration.isServiceOn;
+    }
     self.configured = YES;
     self.serviceConfiguration = imageServiceConfiguration;
     self.serviceOn = imageServiceConfiguration.isServiceOn;
@@ -481,8 +495,9 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     
     [super onSignIn];
     
-    if (self.checkUpload) {
-        @synchronized (self) {
+    @synchronized (self) {
+        self.uploadErrorCount = 0;
+        if (self.checkUpload) {
             if (self.uploadJob) {
                 [self.uploadJob cancel];
             }
@@ -563,8 +578,20 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
         }
         
         NSUUID *uuid = info.copiedImageId ? info.copiedImageId : info.publicId;
-        NSString *path = [self getCachedImagePathWithImageId:uuid kind:kind];
+        if (!uuid) {
+            return nil;
+        }
+        NSString *path;
         NSFileManager *fileManager = [NSFileManager defaultManager];
+        if (info.status == TLImageStatusTypeLocale) {
+            path = [self getLocalImagePathWithImageId:uuid];
+        } else {
+            path = [self getCachedImagePathWithImageId:uuid kind:kind];
+            // If the large image does not exist, try to look for the normal image size.
+            if (kind == TLImageServiceKindLarge && ![fileManager fileExistsAtPath:path]) {
+                path = [self getCachedImagePathWithImageId:uuid kind:TLImageServiceKindNormal];
+            }
+        }
         if (![fileManager fileExistsAtPath:path]) {
             return nil;
         }
@@ -575,7 +602,6 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
         }
         return image;
     }
-    return nil;
 }
 
 - (void)getImageWithImageId:(nonnull TLImageId *)imageId kind:(TLImageServiceKind) kind withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, UIImage *_Nullable image))block {
@@ -601,7 +627,8 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
             block(TLBaseServiceErrorCodeNoStorageSpace, image);
             return;
         }
-        if (!info) {
+        // The server already told us that this image does not exist.
+        if (!info || !info.publicId || info.status == TLImageStatusTypeMissing) {
             block(TLBaseServiceErrorCodeItemNotFound, nil);
             return;
         }
@@ -639,7 +666,7 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
         
         // Look in the database if the image is known or we known it is missing.
         TLImageInfo *info = [self.serviceProvider loadImageWithImageId:imageId];
-        if (!info || info.status == TLImageStatusTypeMissing) {
+        if (!info || !info.publicId || info.status == TLImageStatusTypeMissing) {
             block(TLBaseServiceErrorCodeItemNotFound, nil);
             return;
         }
@@ -721,14 +748,10 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     return [self.serviceProvider loadImageWithImageId:imageId];
 }
 
-- (nullable NSData *)getLocalImageDataWithImageId:(nonnull TLImageId *)imageId {
-    TLImageInfo *info = [self.serviceProvider loadImageWithImageId:imageId];
-    
-    if (!info) {
-        return nil;
-    }
-    
-    return [NSData dataWithContentsOfFile:[self getCachedImagePathWithImageId:info.publicId kind:TLImageServiceKindNormal]];
+- (nullable NSData *)readLocalImageDataWithImageId:(nonnull NSUUID *)imageId {
+    DDLogVerbose(@"%@ readLocalImageDataWithImageId: %@", LOG_TAG, imageId);
+
+    return [NSData dataWithContentsOfFile:[self getCachedImagePathWithImageId:imageId kind:TLImageServiceKindNormal]];
 }
 
 - (void)createImageWithImage:(nullable UIImage *)image thumbnail:(nonnull UIImage *)thumbnail withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLExportedImageId *_Nullable imageId))block {
@@ -744,22 +767,34 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     if (image) {
         // Save the original image to a file with a reduction to 1280x1280 if necessary.
         normalFile = [self getCachedImagePathWithImageId:[NSUUID UUID] kind:TLImageServiceKindNormal];
-        if ([self copyImageWithImage:image destinationPath:normalFile maxWidth:TL_NORMAL_IMAGE_WIDTH maxHeight:TL_NORMAL_IMAGE_HEIGHT sha256:&imageSha length:&total1Length]) {
-            
+        BOOL scaled = [self copyImageWithImage:image destinationPath:normalFile maxWidth:TL_NORMAL_IMAGE_WIDTH maxHeight:TL_NORMAL_IMAGE_HEIGHT sha256:&imageSha length:&total1Length];
+        if (!imageSha) {
+            // The image could not be saved: make sure there is no temporary file.
+            [self deleteTemporaryFilesWithNormalPath:normalFile largePath:nil];
+            normalFile = nil;
+            total1Length = 0;
+
+        } else if (scaled) {
             // Image is larger, save the original to another file.
             largeFile = [self getCachedImagePathWithImageId:[NSUUID UUID] kind:TLImageServiceKindLarge];
             [self copyImageWithImage:image destinationPath:largeFile maxWidth:TL_LARGE_IMAGE_WIDTH maxHeight:TL_LARGE_IMAGE_HEIGHT sha256:&imageLargeSha length:&total2Length];
+            if (!imageLargeSha) {
+                [self deleteTemporaryFilesWithNormalPath:nil largePath:largeFile];
+                largeFile = nil;
+                total2Length = 0;
+            }
         }
     }
     
     // Get the image thumbnail content.
     NSData *thumbnailData = [self getImageDataWithImage:thumbnail];
-    if (!thumbnailData) {
+    NSData *thumbnailSha = thumbnailData ? [self computeSHA256:thumbnailData] : nil;
+    if (!thumbnailSha) {
+        // Delete the temporary image files when the creation failed.
+        [self deleteTemporaryFilesWithNormalPath:normalFile largePath:largeFile];
         block(TLBaseServiceErrorCodeNoStorageSpace, nil);
         return;
     }
-    
-    NSData *thumbnailSha = [self computeSHA256:thumbnailData];
     
     // Create the image on the server.
     int64_t requestId = [TLTwinlife newRequestId];
@@ -911,14 +946,18 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     
     // We must know the original image Id (it can be different than imageId).
     TLImageInfo *info = [self.serviceProvider loadImageWithImageId:imageId];
-    if (!info) {
+    if (!info || !info.publicId) {
         block(TLBaseServiceErrorCodeItemNotFound, nil);
         return;
     }
 
     // This is a local image and the server does not know it, create an image with the bitmap.
     if (info.status == TLImageStatusTypeLocale) {
-        NSData *thumbnailSha = [self computeSHA256:info.data];
+        NSData *thumbnailSha = info.data ? [self computeSHA256:info.data] : nil;
+        if (!thumbnailSha) {
+            block(TLBaseServiceErrorCodeItemNotFound, nil);
+            return;
+        }
         int64_t requestId = [TLTwinlife newRequestId];
             
         TLCreateImageIQ *iq = [[TLCreateImageIQ alloc] initWithSerializer:IQ_CREATE_IMAGE_SERIALIZER requestId:requestId thumbnailSha:thumbnailSha imageSha:nil imageLargeSha:nil thumbnail:info.data];
@@ -1007,7 +1046,7 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
 }
 
 - (nonnull NSArray<TLImageId *> *)listLocalImages {
-    DDLogVerbose(@"%@ listCopiedImages", LOG_TAG);
+    DDLogVerbose(@"%@ listLocalImages", LOG_TAG);
 
     return [self.serviceProvider listLocalImages];
 }
@@ -1044,81 +1083,115 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     DDLogVerbose(@"%@ moveFileWithPath: %@ sourcePath: %@", LOG_TAG, path, sourcePath);
     
     NSFileManager *fileManager = [NSFileManager defaultManager];
-    NSError *error;
+    NSError *error = nil;
     
     if (![fileManager fileExistsAtPath:sourcePath]) {
         return;
     }
     
+    // Replace the destination if it exists and remove the temporary file when the move fails.
+    if ([fileManager fileExistsAtPath:path]) {
+        [fileManager removeItemAtPath:path error:nil];
+    }
     if (![fileManager moveItemAtPath:sourcePath toPath:path error:&error]) {
-        DDLogError(@"%@ uploadImageWithImageId: cannot move image: %@", LOG_TAG, error);
-        [fileManager removeItemAtPath:path error:&error];
-        return;
+        DDLogError(@"%@ moveFileWithPath: cannot move image %@ to %@: %@", LOG_TAG, sourcePath, path, error);
+        [fileManager removeItemAtPath:sourcePath error:nil];
     }
 }
 
-- (void)uploadImageWithInfo:(nonnull TLUploadInfo *)uploadInfo path:(nonnull NSString *)path kind:(TLImageServiceKind)kind serverChunkSize:(int64_t)serverChunkSize {
+- (void)deleteTemporaryFilesWithNormalPath:(nullable NSString *)normalPath largePath:(nullable NSString *)largePath {
+    DDLogVerbose(@"%@ deleteTemporaryFilesWithNormalPath: %@ largePath: %@", LOG_TAG, normalPath, largePath);
+    
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    if (normalPath) {
+        [fileManager removeItemAtPath:normalPath error:nil];
+    }
+    if (largePath) {
+        [fileManager removeItemAtPath:largePath error:nil];
+    }
+}
+
+/// Upload the image file in chunks: at most MAX_SEND_IMAGE_IQ chunks are in flight, the others are
+/// queued and sent when a chunk is acknowledged (see onPutImageWithIQ:).  Returns YES when the upload
+/// was started (or another upload is already active) and NO when nothing could be uploaded.
+- (BOOL)uploadImageWithInfo:(nonnull TLUploadInfo *)uploadInfo path:(nonnull NSString *)path kind:(TLImageServiceKind)kind serverChunkSize:(int64_t)serverChunkSize {
     DDLogVerbose(@"%@ uploadImageWithInfo: %@ path: %@ kind: %d chunkSize: %lld", LOG_TAG, uploadInfo, path, kind, serverChunkSize);
     
     NSFileManager *fileManager = [NSFileManager defaultManager];
-    
     int64_t length = [[[fileManager attributesOfItemAtPath:path error:nil] objectForKey:NSFileSize] longLongValue];
-    NSFileHandle *fileHandle = [NSFileHandle fileHandleForReadingAtPath:path];
-    if (!fileHandle) {
+    if (length <= 0) {
+        // The file is empty or was removed: there is nothing to upload.
         [self.serviceProvider saveRemainUploadSizeWithImageId:uploadInfo.imageId kind:kind remainSize:0];
-        return;
+        return NO;
     }
     
     int64_t remainSize = [self.serviceProvider getUploadRemainSizeWithImageId:uploadInfo.imageId kind:kind];
     
-    // Upload the image on the server.
+    // Register the upload request before reading the file so that a single upload is active.
     int64_t requestId = [TLTwinlife newRequestId];
     NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
-    
     TLUploadImagePendingRequest *uploadRequest = [[TLUploadImagePendingRequest alloc] initWithImageId:uploadInfo.imageId kind:kind totalLength:length];
     @synchronized (self) {
         if (self.uploadRequest) {
-            return;
+            return YES;
         }
         self.pendingRequests[lRequestId] = uploadRequest;
         self.uploadRequest = uploadRequest;
     }
     
-    // Send the image in chunks, we don't wait for server to acknowledge the upload.
-    int64_t chunkSize = [self computeChunkSize:length serverChunkSize:serverChunkSize];
-    int64_t offset = 0;
-    if (remainSize >= length) {
-        offset = 0;
-    } else {
-        offset = length - remainSize;
-    }
-    if (offset > 0) {
-        [fileHandle seekToFileOffset:(int)offset];
-    }
-    while (offset < length) {
-        int64_t size = length - offset;
-        if (size > chunkSize) {
-            size = chunkSize;
+    BOOL sent = NO;
+    NSFileHandle *fileHandle = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (fileHandle) {
+        // Send the image in chunks, we don't wait for server to acknowledge the upload.
+        int64_t chunkSize = [self computeChunkSize:length serverChunkSize:serverChunkSize];
+        int64_t offset;
+        if (remainSize <= 0 || remainSize >= length) {
+            offset = 0;
+        } else {
+            offset = length - remainSize;
+            [fileHandle seekToFileOffset:(unsigned long long)offset];
         }
-        
-        NSData *data = [fileHandle readDataOfLength:(int)size];
-        TLPutImageIQ *iq = [[TLPutImageIQ alloc] initWithSerializer:IQ_PUT_IMAGE_SERIALIZER requestId:requestId imageId:uploadInfo.imageId.publicId kind:kind offset:offset totalSize:length imageData:data];
-        BOOL queued;
-        @synchronized (self) {
-            if (uploadRequest.sendCount >= MAX_SEND_IMAGE_IQ) {
-                [uploadRequest.queue addObject:iq];
-                queued = YES;
-            } else {
-                uploadRequest.sendCount++;
-                queued = NO;
+        while (offset < length) {
+            int64_t size = length - offset;
+            if (size > chunkSize) {
+                size = chunkSize;
             }
+            
+            NSData *data = [fileHandle readDataOfLength:(NSUInteger)size];
+            if (data.length == 0) {
+                break;
+            }
+            TLPutImageIQ *iq = [[TLPutImageIQ alloc] initWithSerializer:IQ_PUT_IMAGE_SERIALIZER requestId:requestId imageId:uploadInfo.imageId.publicId kind:kind offset:offset totalSize:length imageData:data];
+            BOOL queued;
+            @synchronized (self) {
+                queued = uploadRequest.sendCount >= MAX_SEND_IMAGE_IQ;
+                if (queued) {
+                    [uploadRequest.queue addObject:iq];
+                } else {
+                    uploadRequest.sendCount++;
+                }
+            }
+            if (!queued) {
+                [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+            }
+            sent = YES;
+            offset += data.length;
         }
-        if (!queued) {
-            [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
-        }
-        offset += size;
+        [fileHandle closeFile];
     }
-    [fileHandle closeFile];
+    if (sent) {
+        return YES;
+    }
+    
+    // Release the upload so that it can be retried later.
+    DDLogError(@"%@ uploadImageWithInfo: cannot read image %@", LOG_TAG, path);
+    @synchronized (self) {
+        [self.pendingRequests removeObjectForKey:lRequestId];
+        if (self.uploadRequest == uploadRequest) {
+            self.uploadRequest = nil;
+        }
+    }
+    return NO;
 }
 
 #pragma mark - TLImageService
@@ -1132,66 +1205,72 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     
     [self receivedBinaryIQ:iq];
     
+    // We can receive the image in several chunks, the last one contains the image signature
+    // and the pending request is removed only when we get it.
     TLOnGetImageIQ *onGetImageIQ = (TLOnGetImageIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
+    BOOL lastChunk = onGetImageIQ.imageSha != nil;
     TLGetImagePendingRequest *request;
     @synchronized (self) {
-        request = (TLGetImagePendingRequest *)self.pendingRequests[lRequestId];
-        if (onGetImageIQ.imageSha) {
+        TLImagePendingRequest *pendingRequest = self.pendingRequests[lRequestId];
+        if (![pendingRequest isKindOfClass:[TLGetImagePendingRequest class]]) {
+            return;
+        }
+        request = (TLGetImagePendingRequest *)pendingRequest;
+        if (lastChunk) {
             [self.pendingRequests removeObjectForKey:lRequestId];
         }
     }
-    if (!request) {
-        return;
-    }
 
-    // Don't accept an image that is too big for us.
-    if (onGetImageIQ.totalSize > self.maxImageSize) {
-        [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
+    // Don't accept an image that is too big for us and verify the chunk is within the image.
+    int64_t totalSize = onGetImageIQ.totalSize;
+    NSData *chunk = onGetImageIQ.imageData;
+    if (totalSize <= 0 || totalSize > self.maxImageSize || onGetImageIQ.offset < 0 || onGetImageIQ.offset + (int64_t)chunk.length > totalSize) {
+        [self failGetImageWithRequestId:lRequestId request:request removed:lastChunk errorCode:TLBaseServiceErrorCodeNoStorageSpace];
         return;
     }
     
-    // We can receive the image in several chunks, the last one contains the image signature.
     NSData *imageData;
-    if (!request.imageReceived && onGetImageIQ.imageSha) {
+    if (!request.imageReceived && lastChunk) {
         // Only one chunk.
-        imageData = onGetImageIQ.imageData;
-        NSData *sha256 = [self computeSHA256:imageData];
-        if (![onGetImageIQ.imageSha isEqualToData:sha256]) {
-            [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
-            return;
-        }
+        imageData = chunk;
+
     } else {
-
-        // We received the first chunk, allocate the data buffer.
         if (!request.imageReceived) {
-            request.imageReceived = [[NSMutableData alloc] initWithCapacity:(int)onGetImageIQ.totalSize];
-            [request.imageReceived appendData:onGetImageIQ.imageData];
+            // We received the first chunk, allocate the data buffer.
+            request.imageReceived = [[NSMutableData alloc] initWithLength:(NSUInteger)totalSize];
 
-            // Restart timer for next chunk.
-            [self packetTimeout:iq.requestId timeout:DEFAULT_REQUEST_TIMEOUT isBinary:YES];
+        } else if (request.imageReceived.length != (NSUInteger)totalSize) {
+            [self failGetImageWithRequestId:lRequestId request:request removed:lastChunk errorCode:TLBaseServiceErrorCodeNoStorageSpace];
             return;
         }
-        
-        // Append until we get the last chunk.
-        [request.imageReceived appendData:onGetImageIQ.imageData];
-        if (!onGetImageIQ.imageSha) {
+        [request.imageReceived replaceBytesInRange:NSMakeRange((NSUInteger)onGetImageIQ.offset, chunk.length) withBytes:chunk.bytes];
+        if (!lastChunk) {
             // Restart timer for next chunk.
             [self packetTimeout:iq.requestId timeout:DEFAULT_REQUEST_TIMEOUT isBinary:YES];
-            return;
-        }
-        
-        NSData *sha256 = [self computeSHA256:request.imageReceived];
-        if (![onGetImageIQ.imageSha isEqualToData:sha256]) {
-            [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
             return;
         }
         imageData = request.imageReceived;
     }
     
+    // Check the image signature.
+    NSData *sha256 = [self computeSHA256:imageData];
+    if (!sha256 || ![onGetImageIQ.imageSha isEqualToData:sha256]) {
+        [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
+        return;
+    }
+    
     // Save the image either in the database or in the cache directory.
+    UIImage *image;
     if (request.kind == TLImageServiceKindThumbnail) {
-        [self.serviceProvider importImageWithImageId:request.imageId status:TLImageStatusTypeRemote thumbnail:imageData imageSha:onGetImageIQ.imageSha];
+        BOOL updated = [self.serviceProvider importImageWithImageId:request.imageId status:TLImageStatusTypeRemote thumbnail:imageData imageSha:onGetImageIQ.imageSha];
+        image = [UIImage imageWithData:imageData];
+        if (!image || !updated) {
+            [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
+            return;
+        }
+        [self.thumbnailCache setObject:image forKey:request.imageId];
+
     } else {
         NSError *error;
         NSString *path = [self getCachedImagePathWithImageId:request.publicId kind:request.kind];
@@ -1200,21 +1279,17 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
         // Use atomic writing because getImageWithImageId() may try to access the file.
         // Use NSDataWritingFileProtectionComplete to protect the file and allow its access only
         // when the user has unlocked the device.  It can't be accessed if we run in background!
-        if (![imageData writeToURL:url options:NSDataWritingAtomic+NSDataWritingFileProtectionComplete error:&error]) {
+        if (![imageData writeToURL:url options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:&error]) {
+            DDLogError(@"%@ onGetImageWithIQ: cannot save image %@: %@", LOG_TAG, path, error);
             [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
             return;
         }
-    }
-    
-    // Create the image with the data.
-    UIImage *image = [UIImage imageWithData:imageData];
-    if (!image) {
-        [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
-        return;
-    }
-    if (request.kind == TLImageServiceKindThumbnail) {
-        [self.thumbnailCache setObject:image forKey:request.imageId];
-    } else {
+        
+        image = [UIImage imageWithData:imageData];
+        if (!image) {
+            [request dispatchWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace image:nil];
+            return;
+        }
         [self.imageCache setObject:image forKey:request.imageId];
     }
 
@@ -1233,16 +1308,23 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     // Get the pending request or terminate.
     TLOnCreateImageIQ *onCreateImageIQ = (TLOnCreateImageIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLCreateImagePendingRequest *pendingRequest;
+    TLImagePendingRequest *request;
     @synchronized (self) {
-        pendingRequest = (TLCreateImagePendingRequest *)self.pendingRequests[lRequestId];
+        request = self.pendingRequests[lRequestId];
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
-    if (!pendingRequest) {
+    if (![request isKindOfClass:[TLCreateImagePendingRequest class]]) {
         return;
     }
     
+    TLCreateImagePendingRequest *pendingRequest = (TLCreateImagePendingRequest *)request;
     TLExportedImageId *imageId = [self.serviceProvider createImageWithImageId:onCreateImageIQ.imageId locale:NO thumbnail:pendingRequest.imageData imageShas:pendingRequest.imageShas remain1Size:pendingRequest.total1Length remain2Size:pendingRequest.total2Length];
+    if (!imageId) {
+        // Delete the temporary image files when the creation failed.
+        [self deleteTemporaryFilesWithNormalPath:pendingRequest.imagePath largePath:pendingRequest.imageLargePath];
+        pendingRequest.imageIdConsumer(TLBaseServiceErrorCodeNoStorageSpace, nil);
+        return;
+    }
     
     BOOL needUpload = NO;
     
@@ -1281,15 +1363,16 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     // Get the pending request or terminate.
     TLOnCopyImageIQ *onCopyImageIQ = (TLOnCopyImageIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLCopyImagePendingRequest *pendingRequest;
+    TLImagePendingRequest *request;
     @synchronized (self) {
-        pendingRequest = (TLCopyImagePendingRequest *)self.pendingRequests[lRequestId];
+        request = self.pendingRequests[lRequestId];
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
-    if (!pendingRequest) {
+    if (![request isKindOfClass:[TLCopyImagePendingRequest class]]) {
         return;
     }
     
+    TLCopyImagePendingRequest *pendingRequest = (TLCopyImagePendingRequest *)request;
     TLExportedImageId *imageId = [self.serviceProvider copyImageWithImageId:onCopyImageIQ.imageId copiedFromImageId:pendingRequest.imageId];
     pendingRequest.imageIdConsumer(imageId ? TLBaseServiceErrorCodeSuccess : TLBaseServiceErrorCodeNoStorageSpace, imageId);
 }
@@ -1305,26 +1388,32 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     
     // Get the pending request or terminate.
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLDeleteImagePendingRequest *pendingRequest;
+    TLImagePendingRequest *request;
     @synchronized (self) {
-        pendingRequest = (TLDeleteImagePendingRequest *)self.pendingRequests[lRequestId];
+        request = self.pendingRequests[lRequestId];
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
-    if (!pendingRequest) {
+    if (![request isKindOfClass:[TLDeleteImagePendingRequest class]]) {
         return;
     }
     
+    [self deleteLocalImageWithRequest:(TLDeleteImagePendingRequest *)request];
+}
+
+- (void)deleteLocalImageWithRequest:(nonnull TLDeleteImagePendingRequest *)request {
+    DDLogVerbose(@"%@ deleteLocalImageWithRequest: %@", LOG_TAG, request.imageId);
+    
     // Remove from the database.
-    TLImageDeleteInfo *info = [self.serviceProvider deleteImageWithImageId:pendingRequest.imageId localOnly:NO];
+    TLImageDeleteInfo *info = [self.serviceProvider deleteImageWithImageId:request.imageId localOnly:NO];
     if (info && info.status == TLImageDeleteStatusTypeLocalRemote) {
-        [self removeCachedImagePathWithImageId:pendingRequest.publicId];
+        [self removeCachedImagePathWithImageId:request.publicId];
     }
     
     // Cleanup the cache.
-    [self.thumbnailCache removeObjectForKey:pendingRequest.imageId];
-    [self.imageCache removeObjectForKey:pendingRequest.imageId];
+    [self.thumbnailCache removeObjectForKey:request.imageId];
+    [self.imageCache removeObjectForKey:request.imageId];
     
-    pendingRequest.imageIdConsumer(TLBaseServiceErrorCodeSuccess, pendingRequest.imageId);
+    request.imageIdConsumer(TLBaseServiceErrorCodeSuccess, request.imageId);
 }
 
 - (void)onPutImageWithIQ:(nonnull TLBinaryPacketIQ *)iq {
@@ -1336,41 +1425,66 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     
     [self receivedBinaryIQ:iq];
     
-    // Get the pending request or terminate.
     TLOnPutImageIQ *onPutImageIQ = (TLOnPutImageIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
+    BOOL incomplete = onPutImageIQ.status == TLPutImageStatusTypeIncomplete;
+    
+    // Get the pending request or terminate: the request is identified by its id so that a late
+    // response for an aborted upload does not alter the current upload.
     TLUploadImagePendingRequest *uploadRequest;
     TLPutImageIQ *nextIQ = nil;
+    BOOL inFlight = NO;
+    BOOL aborted = NO;
     @synchronized (self) {
-        uploadRequest = self.uploadRequest;
-        if (onPutImageIQ.status != TLPutImageStatusTypeIncomplete) {
+        TLImagePendingRequest *request = self.pendingRequests[lRequestId];
+        if (![request isKindOfClass:[TLUploadImagePendingRequest class]]) {
+            return;
+        }
+        uploadRequest = (TLUploadImagePendingRequest *)request;
+        if (!incomplete) {
             [self.pendingRequests removeObjectForKey:lRequestId];
-            self.uploadRequest = nil;
+
+        } else if (uploadRequest.queue.count > 0) {
+            // Send the next chunk: the number of chunks in flight does not change.
+            nextIQ = uploadRequest.queue.firstObject;
+            [uploadRequest.queue removeObjectAtIndex:0];
+
         } else {
-            if (uploadRequest) {
-                if (uploadRequest.queue.count > 0 && uploadRequest.sendCount <= MAX_SEND_IMAGE_IQ) {
-                    nextIQ = uploadRequest.queue.firstObject;
-                    [uploadRequest.queue removeObjectAtIndex:0];
-                } else {
-                    uploadRequest.sendCount--;
-                }
+            uploadRequest.sendCount--;
+            inFlight = uploadRequest.sendCount > 0;
+            if (!inFlight) {
+                // Every chunk was acknowledged but the server did not report the completion.
+                aborted = YES;
+                [self.pendingRequests removeObjectForKey:lRequestId];
             }
         }
-    }
-    if (!uploadRequest) {
-        return;
+        if ((!incomplete || aborted) && self.uploadRequest == uploadRequest) {
+            self.uploadRequest = nil;
+        }
     }
     
     // Record what remains for the upload so that we can recover a partial upload.
-    if (onPutImageIQ.status == TLPutImageStatusTypeError) {
+    if (onPutImageIQ.status == TLPutImageStatusTypeError || aborted) {
         [self.serviceProvider saveRemainUploadSizeWithImageId:uploadRequest.imageId kind:uploadRequest.kind remainSize:uploadRequest.totalLength];
     } else {
         [self.serviceProvider saveRemainUploadSizeWithImageId:uploadRequest.imageId kind:uploadRequest.kind remainSize:uploadRequest.totalLength - onPutImageIQ.offset];
     }
+    
     if (nextIQ) {
         [self sendBinaryIQ:nextIQ factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
-    } else if (onPutImageIQ.status != TLPutImageStatusTypeIncomplete) {
+        
+    } else if (inFlight) {
+        // Restart the timer for the chunks still in flight (receivedBinaryIQ: has removed it).
+        [self packetTimeout:iq.requestId timeout:DEFAULT_REQUEST_TIMEOUT isBinary:YES];
+        
+    } else if (onPutImageIQ.status == TLPutImageStatusTypeComplete) {
+        @synchronized (self) {
+            self.uploadErrorCount = 0;
+        }
         [self backgroundUpload];
+        
+    } else {
+        [self scheduleUploadRetry];
     }
 }
 
@@ -1381,6 +1495,7 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     TLBaseServiceErrorCode errorCode = errorPacketIQ.errorCode;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
     TLImagePendingRequest *request;
+    BOOL uploadFailed;
 
     [self receivedBinaryIQ:errorPacketIQ];
     @synchronized (self) {
@@ -1390,46 +1505,123 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
         }
 
         [self.pendingRequests removeObjectForKey:lRequestId];
-        if (request == self.uploadRequest) {
+        uploadFailed = request == self.uploadRequest;
+        if (uploadFailed) {
             self.uploadRequest = nil;
         }
     }
     if ([request isKindOfClass:[TLGetImagePendingRequest class]]) {
         TLGetImagePendingRequest *imagePendingRequest = (TLGetImagePendingRequest *)request;
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
+            // Remember that the server does not have this image to avoid asking it again.
+            [self.serviceProvider setRemoteImageStatusWithImageId:imagePendingRequest.imageId status:TLImageStatusTypeMissing];
+        }
         [imagePendingRequest dispatchWithErrorCode:errorCode image:nil];
+
+    } else if ([request isKindOfClass:[TLCreateImagePendingRequest class]]) {
+        TLCreateImagePendingRequest *createPendingRequest = (TLCreateImagePendingRequest *)request;
+        [self deleteTemporaryFilesWithNormalPath:createPendingRequest.imagePath largePath:createPendingRequest.imageLargePath];
+        createPendingRequest.imageIdConsumer(errorCode, nil);
 
     } else if ([request isKindOfClass:[TLCopyImagePendingRequest class]]) {
         ((TLCopyImagePendingRequest *) request).imageIdConsumer(errorCode, nil);
             
     } else if ([request isKindOfClass:[TLDeleteImagePendingRequest class]]) {
-        ((TLDeleteImagePendingRequest *) request).imageIdConsumer(errorCode, nil);
-            
-    } else if ([request isKindOfClass:[TLCreateImagePendingRequest class]]) {
-        ((TLCreateImagePendingRequest *) request).imageIdConsumer(errorCode, nil);
+        TLDeleteImagePendingRequest *deletePendingRequest = (TLDeleteImagePendingRequest *)request;
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
+            // The server does not know the image: remove it locally as if it was deleted.
+            [self deleteLocalImageWithRequest:deletePendingRequest];
+        } else {
+            deletePendingRequest.imageIdConsumer(errorCode, nil);
+        }
+
+    } else if (uploadFailed && errorCode != TLBaseServiceErrorCodeTwinlifeOffline) {
+        // The upload is retried when we are connected again, otherwise retry later.
+        [self scheduleUploadRetry];
     }
 }
 
+/// Upload the next image that must be sent to the server.  Only one image is uploaded at a time,
+/// the next upload is started when the current one completes (see onPutImageWithIQ:).
 - (void)backgroundUpload {
     DDLogVerbose(@"%@ backgroundUpload", LOG_TAG);
     
-    TLUploadInfo *uploadInfo = [self.serviceProvider nextUpload];
+    int64_t chunkSize;
     @synchronized (self) {
         self.uploadJob = nil;
-        self.checkUpload = uploadInfo != nil;
-        if (!uploadInfo || self.uploadRequest) {
+        chunkSize = self.uploadChunkSize;
+    }
+    
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    int64_t lastImageId = 0;
+    while (YES) {
+        TLUploadInfo *uploadInfo = [self.serviceProvider nextUpload];
+        @synchronized (self) {
+            self.checkUpload = uploadInfo != nil;
+            if (!uploadInfo || self.uploadRequest) {
+                return;
+            }
+        }
+        
+        // Protect against an image that cannot be fixed in the database and would loop forever.
+        if (uploadInfo.imageId.localId == lastImageId) {
             return;
         }
+        lastImageId = uploadInfo.imageId.localId;
+        
+        if (uploadInfo.remainNormalImage > 0) {
+            NSString *targetPath = [self getCachedImagePathWithImageId:uploadInfo.imageId.publicId kind:TLImageServiceKindNormal];
+            if ([fileManager fileExistsAtPath:targetPath]) {
+                if ([self uploadImageWithInfo:uploadInfo path:targetPath kind:TLImageServiceKindNormal serverChunkSize:chunkSize]) {
+                    return;
+                }
+            } else {
+                [self.serviceProvider saveRemainUploadSizeWithImageId:uploadInfo.imageId kind:TLImageServiceKindNormal remainSize:0];
+            }
+        }
+        
+        if (uploadInfo.remainLargeImage > 0) {
+            NSString *targetPath = [self getCachedImagePathWithImageId:uploadInfo.imageId.publicId kind:TLImageServiceKindLarge];
+            if ([fileManager fileExistsAtPath:targetPath]) {
+                if ([self uploadImageWithInfo:uploadInfo path:targetPath kind:TLImageServiceKindLarge serverChunkSize:chunkSize]) {
+                    return;
+                }
+            } else {
+                [self.serviceProvider saveRemainUploadSizeWithImageId:uploadInfo.imageId kind:TLImageServiceKindLarge remainSize:0];
+            }
+        }
+        
+        // Nothing could be uploaded for this image, look at the next one.
     }
+}
+
+/// Retry the upload after a server error: the retry is delayed and suspended after
+/// MAX_UPLOAD_ERRORS consecutive errors until the next sign in.
+- (void)scheduleUploadRetry {
+    DDLogVerbose(@"%@ scheduleUploadRetry", LOG_TAG);
     
-    if (uploadInfo.remainNormalImage) {
-        NSString *targetPath = [self getCachedImagePathWithImageId:uploadInfo.imageId.publicId kind:TLImageServiceKindNormal];
-        [self uploadImageWithInfo:uploadInfo path:targetPath kind:TLImageServiceKindNormal serverChunkSize:self.uploadChunkSize];
+    @synchronized (self) {
+        self.uploadErrorCount++;
+        if (self.uploadErrorCount > MAX_UPLOAD_ERRORS) {
+            return;
+        }
+        if (self.uploadJob) {
+            [self.uploadJob cancel];
+        }
+        self.uploadJob = [[self.twinlife getJobService] scheduleWithJob:self.imageJob delay:UPLOAD_RETRY_DELAY priority:TLJobPriorityUpdate];
     }
+}
+
+/// Report the get image error to the consumers and release the pending request (unless it was already removed).
+- (void)failGetImageWithRequestId:(nonnull NSNumber *)requestId request:(nonnull TLGetImagePendingRequest *)request removed:(BOOL)removed errorCode:(TLBaseServiceErrorCode)errorCode {
+    DDLogVerbose(@"%@ failGetImageWithRequestId: %@ errorCode: %d", LOG_TAG, requestId, errorCode);
     
-    if (uploadInfo.remainLargeImage) {
-        NSString *targetPath = [self getCachedImagePathWithImageId:uploadInfo.imageId.publicId kind:TLImageServiceKindLarge];
-        [self uploadImageWithInfo:uploadInfo path:targetPath kind:TLImageServiceKindLarge serverChunkSize:self.uploadChunkSize];
+    if (!removed) {
+        @synchronized (self) {
+            [self.pendingRequests removeObjectForKey:requestId];
+        }
     }
+    [request dispatchWithErrorCode:errorCode image:nil];
 }
 
 - (NSData *)computeSHA256:(NSData *)data {
@@ -1474,6 +1666,9 @@ TL_CREATE_ASSERT_POINT(READ_IMAGE, 201)
     // Todo: look at the session to choose a specific chunk for this device/network connection.
     if (serverChunkSize <= 0) {
         serverChunkSize = DEFAULT_CHUNK_SIZE;
+    }
+    if (total <= 0) {
+        return serverChunkSize;
     }
     
     int64_t defaultChunkCount = (total + serverChunkSize - 1) / serverChunkSize;

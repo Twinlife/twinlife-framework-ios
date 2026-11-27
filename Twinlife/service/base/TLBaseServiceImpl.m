@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2014-2025 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -7,6 +7,7 @@
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #include <mach/mach_time.h>
@@ -22,6 +23,7 @@
 #import "TLBinaryPacketIQ.h"
 #import "TLBinaryErrorPacketIQ.h"
 #import "TLAssertion.h"
+#import "TLManagementServiceImpl.h"
 
 #import <sqlite3.h>
 
@@ -136,63 +138,6 @@ static const int8_t ATTRIBUTE_NAME_UUID_VALUE = 5;
     _version = version;
     _serviceOn = serviceOn;
     return self;
-}
-
-@end
-
-//
-// TLBaseServiceImplConfiguration
-//
-
-#undef LOG_TAG
-#define LOG_TAG @"TLBaseServiceImplConfiguration"
-
-@implementation TLBaseServiceImplConfiguration
-
-- (nonnull instancetype)init {
-    DDLogVerbose(@"%@ init", LOG_TAG);
-    
-    self = [super init];
-    
-    _maxSentFrameSize = TL_BASE_SERVICE_IMPL_MAX_FRAME_SIZE;
-    _maxSentFrameRate = TL_BASE_SERVICE_IMPL_MAX_FRAME_RATE;
-    _maxReceivedFrameSize = TL_BASE_SERVICE_IMPL_MAX_FRAME_SIZE;
-    _maxReceivedFrameRate = TL_BASE_SERVICE_IMPL_MAX_FRAME_RATE;
-    _turnServers = [[NSMutableArray alloc] initWithCapacity:4];
-    _hostnames = [[NSArray alloc] init];
-    _environmentId = nil;
-    return self;
-}
-
-- (BOOL)isUpdatedConfiguration:(nonnull TLBaseServiceImplConfiguration *)configuration {
-    DDLogVerbose(@"%@ isUpdatedConfiguration: %@", LOG_TAG, configuration);
-    
-    if (self.maxSentFrameSize != configuration.maxSentFrameSize) {
-        return YES;
-    }
-    if (self.maxSentFrameRate != configuration.maxSentFrameRate) {
-        return YES;
-    }
-    if (self.maxReceivedFrameRate != configuration.maxReceivedFrameRate) {
-        return YES;
-    }
-    if (self.maxReceivedFrameSize != configuration.maxReceivedFrameSize) {
-        return YES;
-    }
-    
-    // Don't compare the turnServer configuration: we don't save them.
-    return NO;
-}
-
-- (NSString *)description {
-    
-    NSMutableString* string = [NSMutableString stringWithCapacity:1024];
-    [string appendString:@"TLBaseServiceImplConfiguration\n"];
-    [string appendFormat:@" maxSentFrameSize=%d\n", self.maxSentFrameSize];
-    [string appendFormat:@" maxSentFrameRate=%d\n", self.maxSentFrameRate];
-    [string appendFormat:@" maxReceivedFrameSize=%d\n", self.maxReceivedFrameSize];
-    [string appendFormat:@" maxReceivedFrameRate=%d\n", self.maxReceivedFrameRate];
-    return string;
 }
 
 @end
@@ -392,6 +337,9 @@ static const int8_t ATTRIBUTE_NAME_UUID_VALUE = 5;
         
         case TLBaseServiceErrorCodeExists:
             return 39;
+
+        case TLBaseServiceErrorCodeDatabaseDowngradeError:
+            return 41;
             
         case TLBaseServiceErrorCodeTimeoutError:
         case TLBaseServiceErrorCodeAccountDeleted:
@@ -564,6 +512,10 @@ static const int8_t ATTRIBUTE_NAME_UUID_VALUE = 5;
         case 39:
            errorCode = TLBaseServiceErrorCodeExists;
            break;
+
+        case 41:
+           errorCode = TLBaseServiceErrorCodeDatabaseDowngradeError;
+           break;
             
         default:
             errorCode = TLBaseServiceErrorCodeLibraryTooOld;
@@ -675,7 +627,7 @@ static const int8_t ATTRIBUTE_NAME_UUID_VALUE = 5;
     DDLogVerbose(@"%@ onConfigure", LOG_TAG);
 }
 
-- (void)onUpdateConfigurationWithConfiguration:(TLBaseServiceImplConfiguration *)configuration {
+- (void)onUpdateConfigurationWithConfiguration:(TLConfiguration *)configuration {
     DDLogVerbose(@"%@ onUpdateConfigurationWithConfiguration: %@", LOG_TAG, configuration);
 }
 
@@ -809,6 +761,24 @@ static const int8_t ATTRIBUTE_NAME_UUID_VALUE = 5;
     self.lastDatabaseErrorTime = now;
     [self.twinlife errorWithErrorCode:errorCode errorParameter:nil];
     return errorCode;
+}
+
+- (void)assertionWithAssertPoint:(nonnull TLAssertPoint *)assertPoint, ... NS_REQUIRES_NIL_TERMINATION {
+    DDLogVerbose(@"%@ assertionWithAssertPoint: %@", LOG_TAG, assertPoint);
+
+    va_list args;
+    va_start(args, assertPoint);
+    [self.twinlife.managementService assertionWithAssertPoint:assertPoint exception:nil vaList:args];
+    va_end(args);
+}
+
+- (void)exceptionWithAssertPoint:(nonnull TLAssertPoint *)assertPoint exception:(nonnull NSException *)exception, ... NS_REQUIRES_NIL_TERMINATION {
+    DDLogVerbose(@"%@ exceptionWithAssertPoint: %@ exception: %@", LOG_TAG, assertPoint, exception);
+
+    va_list args;
+    va_start(args, exception);
+    [self.twinlife.managementService assertionWithAssertPoint:assertPoint exception:exception vaList:args];
+    va_end(args);
 }
 
 - (nonnull TLServiceStats *)getDatabaseStatsWithServiceStats:(nonnull TLServiceStats *)stats {

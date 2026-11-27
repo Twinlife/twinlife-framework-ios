@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -153,20 +153,18 @@ static const int ddLogLevel = DDLogLevelWarning;
     return self;
 }
 
-- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder {
+- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder snapshot:(nonnull TLBackupSnapshot *)snapshot {
     DDLogVerbose(@"%@ backupWithBinaryEncoder: %@", LOG_TAG, encoder);
 
-    TLImageService *imageService = self.twinlife.getImageService;
-    
-    for (TLImageId *imageId in [imageService listLocalImages]) {
-        TLImageInfo *imageInfo = [imageService getImageInfoWithImageId:imageId];
+    for (TLImageId *imageId in [snapshot getImageIds]) {
+        TLImageInfo *imageInfo = [snapshot getImageInfoWithImageId:imageId];
         
         if (!imageInfo || !imageInfo.publicId) {
             DDLogWarn(@"%@ Invalid imageInfo for imageId %@", LOG_TAG, imageId);
             continue;
         }
         
-        NSData *imageData = [imageService getLocalImageDataWithImageId:imageId];
+        NSData *imageData = [snapshot getImageDataWithImageInfo:imageInfo];
         
         [encoder writeUUID:TL_IMAGE_BACKUP_SCHEMA_ID];
         [encoder writeInt:TL_IMAGE_BACKUP_SCHEMA_VERSION];

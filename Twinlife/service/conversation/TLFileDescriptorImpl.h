@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -85,5 +85,10 @@
 - (void)invalidateFile;
 
 - (BOOL)updateWithCopyAllowed:(nullable NSNumber *)copyAllowed;
+
+/// Check the file extension before using it to build a file path: the extension is provided by the peer
+/// and must not contain a path separator so that the file `<sequenceId>.<extension>` remains in the
+/// `Conversations/<twincode>` directory.  Returns nil if the extension is not valid.
++ (nullable NSString *)checkExtension:(nullable NSString *)extension;
 
 @end

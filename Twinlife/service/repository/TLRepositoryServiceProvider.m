@@ -14,6 +14,7 @@
 
 #import <FMDatabaseAdditions.h>
 #import <FMDatabaseQueue.h>
+#import <KissXML.h>
 
 #import "TLRepositoryService.h"
 #import "TLRepositoryServiceProvider.h"
@@ -25,6 +26,9 @@
 #import "TLBinaryCompactDecoder.h"
 #import "TLBinaryCompactEncoder.h"
 #import "TLFilter.h"
+#import "TLDataImpl.h"
+#import "TLArrayData.h"
+#import "TLConversationService.h"
 
 #if 0
 static const int ddLogLevel = DDLogLevelVerbose;
@@ -67,6 +71,35 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define REPOSITORY_CREATE_INDEX \
         @"CREATE INDEX IF NOT EXISTS idx_repository_owner ON repository (owner)"
 
+/**
+ * repository content table:
+ * id INTEGER: local database identifier (primary key)
+ * subject INTEGER NOT NULL: the repository object that owns this content
+ * creationDate INTEGER NOT NULL: object creation date
+ * type INTEGER NOT NULL: the content type
+ * descriptor INTEGER: the optional descriptor key associated with the content
+ * modificationDate INTEGER: object modification date
+ * expirationDate INTEGER: the optional expiration date
+ * flags INTEGER: various control flags on the object (1 = the content is a list of attributes)
+ * content BLOB NOT NULL: the object content
+ * Note:
+ * - id, subject, creationDate, type, descriptor are readonly.
+ */
+#define REPOSITORY_CONTENT_CREATE_TABLE \
+        @"CREATE TABLE IF NOT EXISTS repositoryContent (id INTEGER PRIMARY KEY," \
+                " subject INTEGER NOT NULL, creationDate INTEGER NOT NULL, type INTEGER NOT NULL," \
+                " descriptor INTEGER, modificationDate INTEGER, expirationDate INTEGER," \
+                " flags INTEGER, content BLOB NOT NULL" \
+                ")"
+/**
+ * Index used for subject search with WHERE r.subject=?
+ */
+#define REPOSITORY_CONTENT_CREATE_INDEX \
+        @"CREATE INDEX IF NOT EXISTS idx_repository_subject ON repositoryContent (subject)"
+
+/// The content is a list of attributes serialized with the binary compact encoder.
+#define REPOSITORY_CONTENT_FLAG_ATTRIBUTES 1
+
 #define ALTER_REPOSITORY_OBJECT_ADD_STATS @"ALTER TABLE repositoryObject ADD COLUMN stats BLOB"
 #define ALTER_REPOSITORY_OBJECT_ADD_SCHEMAID @"ALTER TABLE repositoryObject ADD COLUMN schemaId TEXT"
 
@@ -93,13 +126,19 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @interface TLRepositoryServiceProvider ()
 
-@property (readonly, nonnull) TLRepositoryService *repositoryService;
+@property (readonly, nonnull) id<TLRepositoryServiceProviderObserver> repositoryObserver;
 @property (readonly, nonnull) NSMutableArray<TLRepositoryObjectFactoryImpl *> *factories;
 @property (readonly, nonnull) NSMutableDictionary<NSUUID *, TLRepositoryObjectFactoryImpl *> *factoryMap;
 @property BOOL migrationRunning;
 
 /// Migrate the twincodeOutboundTwincodeOutbound table to the twincodeOutbound new table format.
 - (nullable TLTwincodeInbound *)loadLegacyTwincodeInboundWithTransaction:(nonnull TLTransaction *)transaction twincodeId:(nonnull NSUUID *)twincodeInboundId twincodeOutbound:(nullable TLTwincodeOutbound *)twincodeOutbound twincodeFactoryId:(nullable NSUUID *)twincodeFactoryId;
+
+/// Insert the repository content in the database and create its instance.
+- (nonnull TLResult<TLRepositoryContent *> *)internalCreateContentWithSubject:(nonnull id<TLRepositoryObject>)subject type:(int)type flags:(int)flags data:(nonnull NSData *)data attributes:(nullable NSArray<TLAttributeNameValue *> *)attributes descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate;
+
+/// Load the repository content from the cursor.
+- (nullable TLRepositoryContent *)loadRepositoryContentWithSubject:(nonnull id<TLRepositoryObject>)subject cursor:(nonnull FMResultSet *)cursor offset:(int)offset;
 
 @end
 
@@ -215,7 +254,10 @@ static const int ddLogLevel = DDLogLevelWarning;
     NSMutableArray<TLAttributeNameValue *> *attributes = [TLBinaryCompactDecoder deserializeWithData:content];
     
     [self.factory loadObjectWithObject:repositoryObject name:name description:description attributes:attributes modificationDate:modificationDate];
-    if (ownerId > 0 && ![repositoryObject owner]) {
+
+    // Link the owner when it is not known or when it has changed in the database.
+    id<TLRepositoryObject> owner = [repositoryObject owner];
+    if (ownerId > 0 && (!owner || owner.identifier.identifier != ownerId)) {
         id<TLRepositoryObjectFactory> ownerFactory = self.factory.ownerFactory;
         if (ownerFactory) {
             TLRepositoryObjectFactoryImpl *dbOwnerFactory = [self.serviceProvider factoryWithSchemaId:ownerFactory.schemaId];
@@ -246,12 +288,16 @@ static const int ddLogLevel = DDLogLevelWarning;
                 
                 // The inbound twincode is not in the database but we are doing a database migration.
                 // Look for the twincode in the old table and migrate that twincode to the new table.
-                if (!twincodeInbound && self.serviceProvider.migrationRunning) {
-                    twincodeInbound = [self.serviceProvider loadLegacyTwincodeInboundWithTransaction:self.currentTransaction twincodeId:twincodeInboundId twincodeOutbound:twincodeOutbound twincodeFactoryId:twincodeFactoryId];
-                    if (!twincodeInbound) {
-                        int64_t now = [[NSDate date] timeIntervalSince1970] * 1000;
-                        twincodeInbound = [self.currentTransaction storeTwincodeInboundWithTwincode:twincodeInboundId twincodeOutbound:twincodeOutbound twincodeFactoryId:twincodeFactoryId attributes:nil modificationDate:now];
-                    }
+                TLTransaction *transaction = self.currentTransaction;
+                if (!twincodeInbound && self.serviceProvider.migrationRunning && transaction) {
+                    twincodeInbound = [self.serviceProvider loadLegacyTwincodeInboundWithTransaction:transaction twincodeId:twincodeInboundId twincodeOutbound:twincodeOutbound twincodeFactoryId:twincodeFactoryId];
+                }
+
+                // The inbound twincode must be associated with its outbound twincode: without it
+                // the object is left without inbound twincode and it will be reported as invalid.
+                if (!twincodeInbound && twincodeOutbound && transaction) {
+                    int64_t now = [[NSDate date] timeIntervalSince1970] * 1000;
+                    twincodeInbound = [transaction storeTwincodeInboundWithTwincode:twincodeInboundId twincodeOutbound:twincodeOutbound twincodeFactoryId:twincodeFactoryId attributes:nil modificationDate:now];
                 }
                 object.twincodeInbound = twincodeInbound;
             }
@@ -267,17 +313,13 @@ static const int ddLogLevel = DDLogLevelWarning;
                 if (ownerFactory) {
                     TLRepositoryObjectFactoryImpl *dbOwnerFactory = [self.serviceProvider factoryWithSchemaId:ownerFactory.schemaId];
                     if (dbOwnerFactory) {
-                        id<TLDatabaseObject> ownerObject = [self.databaseService getCacheWithObjectId:ownerId];
-                        if (!ownerObject) {
-                            ownerObject = [self.serviceProvider loadObjectWithFactory:dbOwnerFactory dbId:0 uuid:ownerId];
-                        }
-                        if (ownerObject /* && [(NSObject *)ownerObject isKindOfClass:[TLRepositoryObject class]]*/) {
-                            [object setOwner:(id<TLRepositoryObject>)ownerObject];
-                        }
+                        ownerObject = [self.serviceProvider loadObjectWithFactory:dbOwnerFactory dbId:0 uuid:ownerId];
                     }
                 }
             }
-            object.owner = (id<TLRepositoryObject>)ownerObject;
+            if ([ownerObject conformsToProtocol:@protocol(TLRepositoryObject)]) {
+                object.owner = (id<TLRepositoryObject>)ownerObject;
+            }
         }
     }
     @catch (NSException *exception) {
@@ -332,15 +374,15 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLRepositoryServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLRepositoryService *)service database:(nonnull TLDatabaseService *)database {
-    DDLogVerbose(@"%@: initWithService: %@ database: %@", LOG_TAG, service, database);
+- (nonnull instancetype)initWithObserver:(nonnull id<TLRepositoryServiceProviderObserver>)observer database:(nonnull TLDatabaseService *)database {
+    DDLogVerbose(@"%@: initWithObserver: %@ database: %@", LOG_TAG, observer, database);
     
-    self = [super initWithService:service database:database sqlCreate:REPOSITORY_CREATE_TABLE table:TLDatabaseTableRepository];
+    self = [super initWithObserver:observer database:database sqlCreate:REPOSITORY_CREATE_TABLE table:TLDatabaseTableRepository];
     
     if (self) {
         _factories = [[NSMutableArray alloc] initWithCapacity:10];
         _factoryMap = [[NSMutableDictionary alloc] initWithCapacity:10];
-        _repositoryService = service;
+        _repositoryObserver = observer;
         _migrationRunning = NO;
     }
     return self;
@@ -361,6 +403,8 @@ static const int ddLogLevel = DDLogLevelWarning;
 
     [super onCreateWithTransaction:transaction];
     [transaction createSchemaWithSQL:REPOSITORY_CREATE_INDEX];
+    [transaction createSchemaWithSQL:REPOSITORY_CONTENT_CREATE_TABLE];
+    [transaction createSchemaWithSQL:REPOSITORY_CONTENT_CREATE_INDEX];
 }
 
 - (void)onUpgradeWithTransaction:(nonnull TLTransaction *)transaction oldVersion:(int)oldVersion newVersion:(int)newVersion {
@@ -368,6 +412,10 @@ static const int ddLogLevel = DDLogLevelWarning;
     
     /*
      * <pre>
+     * Database Version 27:
+     *  Date: 2026/10/28:
+     *   New table repositoryContent.
+     *
      * Database Version 14:
      *  Date: 2022/12/07:
      *   Repair the repositoryObject inconsistency in the key column that is sometimes null.
@@ -384,6 +432,8 @@ static const int ddLogLevel = DDLogLevelWarning;
      */
     [super onUpgradeWithTransaction:transaction oldVersion:oldVersion newVersion:newVersion];
     [transaction createSchemaWithSQL:REPOSITORY_CREATE_INDEX];
+    [transaction createSchemaWithSQL:REPOSITORY_CONTENT_CREATE_TABLE];
+    [transaction createSchemaWithSQL:REPOSITORY_CONTENT_CREATE_INDEX];
     if (oldVersion < 20 && [transaction hasTableWithName:@"repositoryObject"]) {
         [self upgrade20WithTransaction:transaction];
     }
@@ -443,6 +493,11 @@ static const int ddLogLevel = DDLogLevelWarning;
     if (uuid) {
         id<TLDatabaseObject> object = [self.database getCacheWithObjectId:uuid];
         if (object != nil) {
+            // Verify that the cached object comes from the asked factory.
+            // It could happen due to programming mistake that we ask a Contact by using a group UUID.
+            if (![object.identifier.schemaId isEqual:factory.schemaId]) {
+                return nil;
+            }
             return (id<TLRepositoryObject>) object;
         }
     }
@@ -483,7 +538,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -528,13 +583,20 @@ static const int ddLogLevel = DDLogLevelWarning;
     [query filterUUID:schemaId field:@"r.schemaId"];
     if (filter) {
         [query filterOwner:filter.owner field:@"r.owner"];
+        if (filter.twincodeOutbound) {
+            // The peer twincode is only joined when the factory uses it: without the join, no object can match.
+            if ((mode & TL_REPOSITORY_OBJECT_FACTORY_USE_PEER_OUTBOUND) == 0) {
+                return [[NSMutableArray alloc] init];
+            }
+            [query filterTwincode:filter.twincodeOutbound field:@"po.id"];
+        }
     }
     
     __block NSMutableArray<id<TLRepositoryObject>> *result = [[NSMutableArray alloc] init];
     [self inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -582,7 +644,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
@@ -613,22 +675,26 @@ static const int ddLogLevel = DDLogLevelWarning;
     return count > 0;
 }
 
-- (nullable id<TLRepositoryObject>)createObjectWithFactory:(nonnull TLRepositoryObjectFactoryImpl *)factory uuid:(nonnull NSUUID *)uuid withInitializer:(nonnull void (^)(id<TLRepositoryObject> _Nonnull object))initializer {
+- (TLBaseServiceErrorCode)createObjectWithFactory:(nonnull TLRepositoryObjectFactoryImpl *)factory uuid:(nonnull NSUUID *)uuid withInitializer:(nonnull void (^)(id<TLRepositoryObject> _Nonnull object))initializer object:(id<TLRepositoryObject> _Nullable __strong * _Nonnull)object {
     DDLogVerbose(@"%@ createObjectWithFactory: %@ uuid: %@", LOG_TAG, factory, uuid);
 
     __block id<TLRepositoryObject> result = nil;
-    [self inTransaction:^(TLTransaction *transaction) {
+    TLBaseServiceErrorCode errorCode = [self inTransaction:^(TLTransaction *transaction) {
         int64_t now = [[NSDate date] timeIntervalSince1970] * 1000;
         long dbId = [transaction allocateIdWithTable:TLDatabaseTableRepository];
         TLDatabaseIdentifier *identifier = [[TLDatabaseIdentifier alloc] initWithIdentifier:dbId factory:factory];
-        id<TLRepositoryObject> object = [factory saveWithIdentifier:identifier uuid:uuid attributes:nil modificationDate:now];
-        initializer(object);
-        [self internalInsertWithTransaction:transaction object:object creationDate:now modificationDate:now stats:nil];
+        id<TLRepositoryObject> newObject = [factory saveWithIdentifier:identifier uuid:uuid attributes:nil modificationDate:now];
+        initializer(newObject);
+        [self internalInsertWithTransaction:transaction object:newObject creationDate:now modificationDate:now stats:nil];
         [transaction commit];
-        [self.database putCacheWithObject:object];
-        result = object;
+        [self.database putCacheWithObject:newObject];
+        result = newObject;
     }];
-    return result;
+    if (errorCode == TLBaseServiceErrorCodeSuccess && !result) {
+        errorCode = TLBaseServiceErrorCodeNoStorageSpace;
+    }
+    *object = result;
+    return errorCode;
 }
 
 - (nullable id<TLRepositoryObject>)importObjectWithFactory:(nonnull TLRepositoryObjectFactoryImpl *)factory uuid:(nonnull NSUUID *)uuid creationDate:(int64_t)creationDate attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes objectKey:(nullable NSUUID *)objectKey {
@@ -656,10 +722,12 @@ static const int ddLogLevel = DDLogLevelWarning;
     return result;
 }
 
-- (void)updateWithObject:(nonnull id<TLRepositoryObject>)object modificationDate:(int64_t)modificationDate {
+- (TLBaseServiceErrorCode)updateWithObject:(nonnull id<TLRepositoryObject>)object modificationDate:(int64_t)modificationDate {
     DDLogVerbose(@"%@ updateWithObject: %@ modificationDate: %lld", LOG_TAG, object, modificationDate);
 
-    [self inTransaction:^(TLTransaction *transaction) {
+    // The twincode and owner references are written from the object instance: a reference which
+    // is now nil is cleared in the database (ex: the peer twincode is dropped when a contact is unbound).
+    return [self inTransaction:^(TLTransaction *transaction) {
         TLDatabaseIdentifier *identifier = [object identifier];
         NSObject *name = [TLDatabaseService toObjectWithString:object.name];
         NSObject *description = [TLDatabaseService toObjectWithString:object.objectDescription];
@@ -681,7 +749,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:@"SELECT stats FROM repository WHERE id=?", [object.identifier identifierNumber]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if ([resultSet next]) {
@@ -711,20 +779,21 @@ static const int ddLogLevel = DDLogLevelWarning;
                                   " LEFT JOIN twincodeOutbound AS po ON r.peerTwincodeOutbound = po.id"
                                   " WHERE r.schemaId=?", [schemaId toString]];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         while ([resultSet next]) {
             long databaseId = [resultSet longForColumnIndex:0];
             NSData *data = [resultSet dataForColumnIndex:1];
-            if (data) {
-                TLDatabaseIdentifier *identifier = [[TLDatabaseIdentifier alloc] initWithIdentifier:databaseId factory:factory];
-                TLObjectStatImpl *stat = [TLObjectStatImpl deserializeWithDatabaseId:identifier data:data];
-                if (stat) {
-                    int peerTwincodeFlags = [resultSet intForColumnIndex:2];
-                    [result setObject:[[TLRepositoryStatInfo alloc] initWithObjectStats:stat peerTwincodeFlags:peerTwincodeFlags] forKey:identifier];
-                }
+            TLDatabaseIdentifier *identifier = [[TLDatabaseIdentifier alloc] initWithIdentifier:databaseId factory:factory];
+
+            // Objects which have no stats yet are returned with empty stats so that the caller sees every object of the schema.
+            TLObjectStatImpl *stat = data ? [TLObjectStatImpl deserializeWithDatabaseId:identifier data:data] : nil;
+            if (!stat) {
+                stat = [[TLObjectStatImpl alloc] initWithId:identifier];
             }
+            int peerTwincodeFlags = [resultSet columnIndexIsNull:2] ? 0 : [resultSet intForColumnIndex:2];
+            [result setObject:[[TLRepositoryStatInfo alloc] initWithObjectStats:stat peerTwincodeFlags:peerTwincodeFlags] forKey:identifier];
         }
         [resultSet close];
     }];
@@ -749,7 +818,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
     FMResultSet *resultSet = [database executeQuery:[query sql] withArgumentsInArray:[query sqlParams]];
     if (!resultSet) {
-        [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+        [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
         return 0;
     }
 
@@ -816,15 +885,131 @@ static const int ddLogLevel = DDLogLevelWarning;
     return TLBaseServiceErrorCodeSuccess;
 }
 
-- (void)deleteObject:(nonnull id<TLRepositoryObject>)object {
+- (TLBaseServiceErrorCode)deleteObject:(nonnull id<TLRepositoryObject>)object {
     DDLogVerbose(@"%@ deleteObject: object: %@", LOG_TAG, object);
 
-    [self inTransaction:^(TLTransaction *transaction) {
+    return [self inTransaction:^(TLTransaction *transaction) {
         NSNumber *identifier = [object.identifier identifierNumber];
         [transaction deleteConversationsWithSubjectId:identifier twincodeId:nil];
+        [transaction executeUpdate:@"DELETE FROM repositoryContent WHERE subject=?", identifier];
         [transaction deleteWithObject:object];
         [transaction commit];
     }];
+}
+
+- (nonnull TLResult<TLRepositoryContent *> *)createContentWithSubject:(nonnull id<TLRepositoryObject>)subject type:(int)type attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate {
+    DDLogVerbose(@"%@ createContentWithSubject: %@ type: %d attributes: %@ descriptorId: %@ expirationDate: %lld", LOG_TAG, subject, type, attributes, descriptorId, expirationDate);
+
+    NSData *data = [TLBinaryCompactEncoder serializeWithAttributes:attributes];
+    if (!data) {
+        return [TLResult resultWithErrorCode:TLBaseServiceErrorCodeBadRequest];
+    }
+
+    return [self internalCreateContentWithSubject:subject type:type flags:REPOSITORY_CONTENT_FLAG_ATTRIBUTES data:data attributes:attributes descriptorId:descriptorId expirationDate:expirationDate];
+}
+
+- (nonnull TLResult<TLRepositoryContent *> *)createContentWithSubject:(nonnull id<TLRepositoryObject>)subject type:(int)type data:(nonnull NSData *)data descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate {
+    DDLogVerbose(@"%@ createContentWithSubject: %@ type: %d data: %lu bytes descriptorId: %@ expirationDate: %lld", LOG_TAG, subject, type, (unsigned long)data.length, descriptorId, expirationDate);
+
+    return [self internalCreateContentWithSubject:subject type:type flags:0 data:data attributes:nil descriptorId:descriptorId expirationDate:expirationDate];
+}
+
+- (TLBaseServiceErrorCode)updateContentWithContent:(nonnull TLRepositoryContent *)content attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes {
+    DDLogVerbose(@"%@ updateContentWithContent: %@ attributes: %@", LOG_TAG, content, attributes);
+
+    NSData *data = [TLBinaryCompactEncoder serializeWithAttributes:attributes];
+    if (!data) {
+        return TLBaseServiceErrorCodeBadRequest;
+    }
+
+    int64_t modificationDate = [[NSDate date] timeIntervalSince1970] * 1000;
+    TLBaseServiceErrorCode errorCode = [self inTransaction:^(TLTransaction *transaction) {
+        [transaction executeUpdate:@"UPDATE repositoryContent SET content=?, flags=?, modificationDate=? WHERE id=?", data, [NSNumber numberWithInt:REPOSITORY_CONTENT_FLAG_ATTRIBUTES], [NSNumber numberWithLongLong:modificationDate], [NSNumber numberWithLongLong:content.id]];
+        [transaction commit];
+    }];
+    if (errorCode == TLBaseServiceErrorCodeSuccess) {
+        [content updateWithAttributes:attributes modificationDate:modificationDate];
+    }
+    return errorCode;
+}
+
+- (TLBaseServiceErrorCode)updateContentWithContent:(nonnull TLRepositoryContent *)content data:(nonnull NSData *)data {
+    DDLogVerbose(@"%@ updateContentWithContent: %@ data: %lu bytes", LOG_TAG, content, (unsigned long)data.length);
+
+    int64_t modificationDate = [[NSDate date] timeIntervalSince1970] * 1000;
+    TLBaseServiceErrorCode errorCode = [self inTransaction:^(TLTransaction *transaction) {
+        [transaction executeUpdate:@"UPDATE repositoryContent SET content=?, flags=?, modificationDate=? WHERE id=?", data, [NSNumber numberWithInt:0], [NSNumber numberWithLongLong:modificationDate], [NSNumber numberWithLongLong:content.id]];
+        [transaction commit];
+    }];
+    if (errorCode == TLBaseServiceErrorCodeSuccess) {
+        [content updateWithContent:data modificationDate:modificationDate];
+    }
+    return errorCode;
+}
+
+- (TLBaseServiceErrorCode)deleteContentWithContent:(nonnull TLRepositoryContent *)content {
+    DDLogVerbose(@"%@ deleteContentWithContent: %@", LOG_TAG, content);
+
+    return [self inTransaction:^(TLTransaction *transaction) {
+        [transaction deleteWithDatabaseId:content.id table:TLDatabaseTableRepositoryContent];
+        [transaction commit];
+    }];
+}
+
+- (nonnull TLResult<TLRepositoryContent *> *)getContentWithSubject:(nonnull id<TLRepositoryObject>)subject contentId:(int64_t)contentId {
+    DDLogVerbose(@"%@ getContentWithSubject: %@ contentId: %lld", LOG_TAG, subject, contentId);
+
+    __block TLResult<TLRepositoryContent *> *result = nil;
+    [self inDatabase:^(FMDatabase *database) {
+        FMResultSet *resultSet = [database executeQuery:@"SELECT r.id, r.creationDate, r.modificationDate, r.expirationDate,"
+                                  " r.type, r.flags, r.descriptor, r.content FROM repositoryContent AS r WHERE r.id=? AND r.subject=?", [NSNumber numberWithLongLong:contentId], [subject.identifier identifierNumber]];
+        if (!resultSet) {
+            result = [TLResult resultWithErrorCode:[self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__]];
+            return;
+        }
+        if ([resultSet next]) {
+            TLRepositoryContent *content = [self loadRepositoryContentWithSubject:subject cursor:resultSet offset:0];
+            result = content ? [TLResult resultWithValue:content] : [TLResult resultWithErrorCode:TLBaseServiceErrorCodeBadRequest];
+        }
+        [resultSet close];
+    }];
+    return result ? result : [TLResult resultWithErrorCode:TLBaseServiceErrorCodeItemNotFound];
+}
+
+- (nonnull NSArray<TLRepositoryContent *> *)listContentsWithSubject:(nonnull id<TLRepositoryObject>)subject beforeTimestamp:(int64_t)beforeTimestamp maxCount:(int)maxCount {
+    DDLogVerbose(@"%@ listContentsWithSubject: %@ beforeTimestamp: %lld maxCount: %d", LOG_TAG, subject, beforeTimestamp, maxCount);
+
+    NSMutableArray<TLRepositoryContent *> *result = [[NSMutableArray alloc] init];
+    [self inDatabase:^(FMDatabase *database) {
+        int64_t now = [[NSDate date] timeIntervalSince1970] * 1000;
+        NSMutableString *sql = [[NSMutableString alloc] initWithString:@"SELECT r.id, r.creationDate, r.modificationDate, r.expirationDate,"
+                                " r.type, r.flags, r.descriptor, r.content FROM repositoryContent AS r WHERE r.subject=?"];
+        NSMutableArray<NSObject *> *params = [[NSMutableArray alloc] init];
+        [params addObject:[subject.identifier identifierNumber]];
+        if (beforeTimestamp > 0) {
+            [sql appendString:@" AND r.creationDate < ?"];
+            [params addObject:[NSNumber numberWithLongLong:beforeTimestamp]];
+        }
+        [sql appendString:@" AND (r.expirationDate IS NULL OR r.expirationDate > ?) ORDER BY r.creationDate DESC"];
+        [params addObject:[NSNumber numberWithLongLong:now]];
+        if (maxCount > 0) {
+            [sql appendString:@" LIMIT ?"];
+            [params addObject:[NSNumber numberWithInt:maxCount]];
+        }
+        FMResultSet *resultSet = [database executeQuery:sql withArgumentsInArray:params];
+        if (!resultSet) {
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            return;
+        }
+        while ([resultSet next]) {
+            TLRepositoryContent *content = [self loadRepositoryContentWithSubject:subject cursor:resultSet offset:0];
+            if (content) {
+                [result addObject:content];
+            }
+        }
+        [resultSet close];
+    }];
+    return result;
 }
 
 - (nullable TLTwincodeInbound *)loadLegacyTwincodeInboundWithTransaction:(nonnull TLTransaction *)transaction twincodeId:(nonnull NSUUID *)twincodeInboundId twincodeOutbound:(nullable TLTwincodeOutbound *)twincodeOutbound twincodeFactoryId:(nullable NSUUID *)twincodeFactoryId {
@@ -872,8 +1057,11 @@ static const int ddLogLevel = DDLogLevelWarning;
     id<TLDatabaseObject> object = [self.database getCacheWithIdentifier:identifier];
     id<TLRepositoryObject> result;
     if (!object) {
-        object = [factory createObjectWithIdentifier:identifier cursor:cursor offset:offset + 1];
-        result = (id<TLRepositoryObject>) object;
+        id<TLDatabaseObject> newObject = [factory createObjectWithIdentifier:identifier cursor:cursor offset:offset + 1];
+        if (!newObject) {
+            return nil;
+        }
+        result = (id<TLRepositoryObject>) newObject;
     } else {
         result = (id<TLRepositoryObject>) object;
         // Note: on iOS, after re-loading the repository object we must proceed with reloading
@@ -899,13 +1087,61 @@ static const int ddLogLevel = DDLogLevelWarning;
         // offset += 7;
     }
     if (![result isValid]) {
-        [self.repositoryService notifyInvalidWithObject:result];
+        [self.repositoryObserver notifyInvalidWithObject:result];
         return nil;
     }
-    if (object) {
-        [self.database putCacheWithObject:object];
+    if (!object) {
+        [self.database putCacheWithObject:result];
     }
     return result;
+}
+
+- (nonnull TLResult<TLRepositoryContent *> *)internalCreateContentWithSubject:(nonnull id<TLRepositoryObject>)subject type:(int)type flags:(int)flags data:(nonnull NSData *)data attributes:(nullable NSArray<TLAttributeNameValue *> *)attributes descriptorId:(nullable TLDescriptorId *)descriptorId expirationDate:(int64_t)expirationDate {
+    DDLogVerbose(@"%@ internalCreateContentWithSubject: %@ type: %d flags: %d descriptorId: %@ expirationDate: %lld", LOG_TAG, subject, type, flags, descriptorId, expirationDate);
+
+    int64_t creationDate = [[NSDate date] timeIntervalSince1970] * 1000;
+    __block TLRepositoryContent *content = nil;
+    TLBaseServiceErrorCode errorCode = [self inTransaction:^(TLTransaction *transaction) {
+        long contentId = [transaction allocateIdWithTable:TLDatabaseTableRepositoryContent];
+        NSObject *descriptor = descriptorId ? [NSNumber numberWithLong:descriptorId.id] : [NSNull null];
+        NSObject *expiration = expirationDate > 0 ? [NSNumber numberWithLongLong:expirationDate] : [NSNull null];
+        [transaction executeUpdate:@"INSERT INTO repositoryContent (id, subject, creationDate, modificationDate, type, descriptor, expirationDate, flags, content)"
+         " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [NSNumber numberWithLong:contentId], [subject.identifier identifierNumber], [NSNumber numberWithLongLong:creationDate], [NSNumber numberWithLongLong:creationDate], [NSNumber numberWithInt:type], descriptor, expiration, [NSNumber numberWithInt:flags], data];
+        [transaction commit];
+        content = [[TLRepositoryContent alloc] initWithSubject:subject id:contentId type:type creationDate:creationDate expirationDate:expirationDate modificationDate:creationDate descriptorId:descriptorId attributes:attributes content:attributes ? nil : data];
+    }];
+    if (errorCode != TLBaseServiceErrorCodeSuccess) {
+        return [TLResult resultWithErrorCode:errorCode];
+    }
+    if (!content) {
+        return [TLResult resultWithErrorCode:TLBaseServiceErrorCodeNoStorageSpace];
+    }
+    return [TLResult resultWithValue:content];
+}
+
+/// Load the repository content from the cursor: id, creationDate, modificationDate, expirationDate, type, flags, descriptor, content.
+- (nullable TLRepositoryContent *)loadRepositoryContentWithSubject:(nonnull id<TLRepositoryObject>)subject cursor:(nonnull FMResultSet *)cursor offset:(int)offset {
+    DDLogVerbose(@"%@ loadRepositoryContentWithSubject: %@ offset: %d", LOG_TAG, subject, offset);
+
+    int64_t contentId = [cursor longLongIntForColumnIndex:offset];
+    int64_t creationDate = [cursor longLongIntForColumnIndex:offset + 1];
+    int64_t modificationDate = [cursor longLongIntForColumnIndex:offset + 2];
+    int64_t expirationDate = [cursor longLongIntForColumnIndex:offset + 3];
+    int type = [cursor intForColumnIndex:offset + 4];
+    int flags = [cursor intForColumnIndex:offset + 5];
+    NSData *data = [cursor dataForColumnIndex:offset + 7];
+    if (!data) {
+        return nil;
+    }
+
+    if ((flags & REPOSITORY_CONTENT_FLAG_ATTRIBUTES) != 0) {
+        NSArray<TLAttributeNameValue *> *attributes = [TLBinaryCompactDecoder deserializeWithData:data];
+        if (!attributes) {
+            return nil;
+        }
+        return [[TLRepositoryContent alloc] initWithSubject:subject id:contentId type:type creationDate:creationDate expirationDate:expirationDate modificationDate:modificationDate descriptorId:nil attributes:attributes content:nil];
+    }
+    return [[TLRepositoryContent alloc] initWithSubject:subject id:contentId type:type creationDate:creationDate expirationDate:expirationDate modificationDate:modificationDate descriptorId:nil attributes:nil content:data];
 }
 
 - (void)internalInsertWithTransaction:(nonnull TLTransaction *)transaction object:(nonnull id<TLRepositoryObject>)object creationDate:(int64_t)creationDate modificationDate:(int64_t)modificationDate stats:(nullable NSData *)stats {
@@ -991,7 +1227,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                     [exclusiveContents addObject:exclusiveContent];
                 }
             }
-            NSArray<TLAttributeNameValue *> *attributes = [self.repositoryService deserializeWithContent:attrContent];
+            NSArray<TLAttributeNameValue *> *attributes = [self deserializeWithContent:attrContent];
 
             if (attributes) {
                 long newId = [transaction allocateIdWithTable:TLDatabaseTableRepository];
@@ -1007,6 +1243,15 @@ static const int ddLogLevel = DDLogLevelWarning;
         }
     }
     [resultSet close];
+}
+
+- (nonnull NSArray<TLAttributeNameValue *> *)deserializeWithContent:(nonnull NSString *)content {
+    DDLogVerbose(@"%@ deserializeWithContent: %@", LOG_TAG, content);
+
+    TLArrayData *arrayData = [[TLArrayData alloc] init];
+    DDXMLElement *xmlContent = [[DDXMLElement alloc] initWithXMLString:content error:nil];
+    [arrayData parse:xmlContent];
+    return arrayData.attributes;
 }
 
 @end

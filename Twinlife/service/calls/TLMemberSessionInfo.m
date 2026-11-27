@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -7,6 +7,7 @@
  */
 
 #import "TLMemberSessionInfo.h"
+#import "TLPeerCallService.h"
 
 #import "TLDecoder.h"
 #import "TLEncoder.h"
@@ -33,7 +34,7 @@
     if (!members) {
         [encoder writeInt:0];
     } else {
-        [encoder writeInt:(int)members.count];
+        [encoder writeLength:(int)members.count max:TL_PEER_CALL_SERVICE_MAX_MEMBER_COUNT];
         for (TLMemberSessionInfo *member in members) {
             [encoder writeString:member.memberId];
             [encoder writeOptionalUUID:member.sessionId];
@@ -43,7 +44,7 @@
 
 + (nullable NSArray<TLMemberSessionInfo *> *)deserializeWithDecoder:(nonnull id<TLDecoder>)decoder {
     
-    int count = [decoder readInt];
+    int count = [decoder readLength:TL_PEER_CALL_SERVICE_MAX_MEMBER_COUNT];
     if (count == 0) {
         return nil;
     }

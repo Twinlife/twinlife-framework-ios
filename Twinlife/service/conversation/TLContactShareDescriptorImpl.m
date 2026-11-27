@@ -127,7 +127,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     DDLogVerbose(@"%@ serialize", LOG_TAG);
 
     NSMutableString *result = [NSMutableString string];
-    [result appendString:self.name];
+    [TLDescriptor appendString:result value:self.name];
     [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
     if (self.invitationTwincodeOutboundId) {
         [result appendString:self.invitationTwincodeOutboundId.UUIDString];

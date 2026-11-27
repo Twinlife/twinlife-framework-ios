@@ -202,7 +202,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (void)startOutgoingConnection {
     DDLogVerbose(@"%@ startOutgoingConnection", LOG_TAG);
     
-    TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO videoBell:NO data:YES];
+    TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO data:YES];
     TLOfferToReceive *offerToReceive = [[TLOfferToReceive alloc] initWithAudio:NO video:NO data:YES];
     
     TLNotificationContent *notificationContent = [[TLNotificationContent alloc] initWithPriority:TLPeerConnectionServiceNotificationPriorityHigh operation:TLPeerConnectionServiceNotificationOperationPushFile timeToLive:0];
@@ -242,7 +242,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         self.incomingPeerConnectionId = peerConnectionId;
     }
     
-    TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO videoBell:NO data:YES];
+    TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO data:YES];
     TLOfferToReceive *offerToReceive = [[TLOfferToReceive alloc] initWithAudio:NO video:NO data:YES];
     
     [self.peerConnectionService createIncomingPeerConnectionWithPeerConnectionId:peerConnectionId offer:offer offerToReceive:offerToReceive dataChannelDelegate:self delegate:self withBlock:^(TLBaseServiceErrorCode errorCode, NSUUID *uuid) {

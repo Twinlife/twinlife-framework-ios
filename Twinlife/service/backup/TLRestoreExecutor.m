@@ -126,11 +126,17 @@ static const int ddLogLevel = DDLogLevelWarning;
     DDLogVerbose(@"%@ internalStartRestore", LOG_TAG);
        
     if (self.password.length == 0) {
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidKey baseErrorCode:TLBaseServiceErrorCodeDecryptError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidKey baseErrorCode:TLBaseServiceErrorCodeDecryptError];
         return;
     }
     
     NSFileHandle *fileHandle = [NSFileHandle fileHandleForReadingAtPath:self.backupFilePath];
+    if (!fileHandle) {
+        DDLogError(@"%@ Backup file path %@ is invalid", LOG_TAG, self.backupFilePath);
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotFound];
+        return;
+    }
+
     // Only read a small chunk of data to decode the unencrypted header.
     // We'll read the encrypted data once we have the key in onGenerateBackupKeyWithStatus.
     NSData *backupData = [fileHandle readDataOfLength:(128)];
@@ -142,13 +148,13 @@ static const int ddLogLevel = DDLogLevelWarning;
         self.backupHeaderInfo = [[[TLBackupHeaderHandler alloc] initWithFileSignature:[TLBackupService getFileSignature]] restoreWithBinaryDecoder:self.decoder inPlace:self.inPlaceRestore];
     } @catch(NSException *exception) {
         DDLogError(@"%@ Couldn't decode BackupHeaderInfo: %@", LOG_TAG, exception.userInfo);
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
         return;
     }
         
     if (!self.backupHeaderInfo) {
         DDLogError(@"%@ Couldn't restore backupHeaderInfo", LOG_TAG);
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
         return;
     }
             
@@ -163,8 +169,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     DDLogVerbose(@"%@ onGenerateBackupKeyWithStatus:%d serverKey:%@ lastBackupId:%@ lastBackupTimestamp:%lld", LOG_TAG, status, serverKey, lastBackupId, lastBackupTimestamp);
 
     if (status != TLBaseServiceErrorCodeSuccess || serverKey == nil) {
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeKeyGenFailed baseErrorCode:status];
-        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeKeyGenFailed baseErrorCode:status];
         return;
     }
     
@@ -181,8 +186,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     NSFileHandle *fileHandle = [NSFileHandle fileHandleForReadingAtPath:self.backupFilePath];
     
     if (!fileHandle) {
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotFound];
-        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotFound];
         return;
     }
     
@@ -192,8 +196,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     TLCryptoDataInput *cryptoDataInput = [self.twinlife.cryptoService createCryptoDataInputWithFileHandle:fileHandle password:serverKey];
     
     if (!cryptoDataInput) {
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeKeyGenFailed baseErrorCode:TLBaseServiceErrorCodeDecryptError];
-        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeKeyGenFailed baseErrorCode:TLBaseServiceErrorCodeDecryptError];
         return;
     }
     
@@ -204,15 +207,13 @@ static const int ddLogLevel = DDLogLevelWarning;
         accountConfId = [self.decoder readUUID];
     } @catch (NSException *exception) {
         DDLogError(@"%@ Error occurred while restoring account configuration %@", LOG_TAG, exception.userInfo);
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidKey baseErrorCode:TLBaseServiceErrorCodeDecryptError];
-        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidKey baseErrorCode:TLBaseServiceErrorCodeDecryptError];
         return;
     }
     
     if (![accountConfId isEqual:TL_ACCOUNT_CONFIGURATION_BACKUP_SCHEMA_ID]) {
         DDLogError(@"%@ Expected AccountSecuredConfiguration schema ID but got: %@", LOG_TAG, accountConfId);
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeDecryptError];
-        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeDecryptError];
         return;
     }
     
@@ -221,15 +222,13 @@ static const int ddLogLevel = DDLogLevelWarning;
         self.accountConfiguration = [[[TLAccountSecuredConfigurationHandler alloc] initWithTwinlife:self.twinlife] restoreWithBinaryDecoder:self.decoder inPlace:self.inPlaceRestore];
     } @catch (NSException *exception) {
         DDLogError(@"%@ Error occurred while restoring account configuration: %@", LOG_TAG, exception.userInfo);
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeDecryptError];
-        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeDecryptError];
         return;
     }
     
     if (!self.accountConfiguration) {
         DDLogError(@"%@ Couldn't restore AccountSecuredConfiguration", LOG_TAG);
-        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeDecryptError];
-        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeDecryptError];
         return;
     }
     
@@ -243,8 +242,13 @@ static const int ddLogLevel = DDLogLevelWarning;
         [self executeIfNotCancelledWithBlock:^{
             if (status != TLBaseServiceErrorCodeSuccess) {
                 DDLogError(@"%@ Restore auth failed: %d", LOG_TAG, status);
-                [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeRevoked baseErrorCode:status];
-                [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+                [self handleErrorAndTerminateWithBackupErrorCode:TLBackupServiceErrorCodeRevoked baseErrorCode:status];
+                
+                // No answer from the server: we don't know whether it has replaced the session,
+                // disconnect to get a clean one.
+                if (status == TLBaseServiceErrorCodeTwinlifeOffline) {
+                    [self.twinlife disconnect];
+                }
                 return;
             }
             
@@ -281,26 +285,36 @@ static const int ddLogLevel = DDLogLevelWarning;
         }
         
         [self.twinlife.getAccountService getAllBackupsWithBlock:^(TLBaseServiceErrorCode status, NSArray<TLBackupInfo *> * _Nullable backups) {
-            if (status != TLBaseServiceErrorCodeSuccess || backups == nil) {
-                [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
-                return;
-            }
-            
-            if (backups.count > 0 && self.backupHeaderInfo) {
-                TLBackupInfo *lastBackupInfo = nil;
-                
-                for (TLBackupInfo *backupInfo in backups) {
-                    if (!lastBackupInfo || lastBackupInfo.creationDate < backupInfo.creationDate) {
-                        lastBackupInfo = backupInfo;
-                    }
-                }
-                
-                [self.backupService onBackupHeaderInfoWithHeaderInfo:self.backupHeaderInfo lastBackupId:lastBackupInfo.uuid lastBackupTimestamp:lastBackupInfo.creationDate];
-            }
-            
-            [self restoreData];
+            [self executeIfNotCancelledWithBlock:^{
+                [self onGetAllBackupsWithStatus:status backups:backups];
+            }];
         }];
     }];
+}
+
+- (void)onGetAllBackupsWithStatus:(TLBaseServiceErrorCode)status backups:(nullable NSArray<TLBackupInfo *> *)backups {
+    DDLogVerbose(@"%@ onGetAllBackupsWithStatus: %d", LOG_TAG, status);
+    
+    if (status != TLBaseServiceErrorCodeSuccess || backups == nil) {
+        DDLogError(@"%@ Error while getting backups: %d", LOG_TAG, status);
+        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInternalError baseErrorCode:status];
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        return;
+    }
+    
+    if (backups.count > 0 && self.backupHeaderInfo) {
+        TLBackupInfo *lastBackupInfo = nil;
+        
+        for (TLBackupInfo *backupInfo in backups) {
+            if (!lastBackupInfo || lastBackupInfo.creationDate < backupInfo.creationDate) {
+                lastBackupInfo = backupInfo;
+            }
+        }
+        
+        [self.backupService onBackupHeaderInfoWithHeaderInfo:self.backupHeaderInfo lastBackupId:lastBackupInfo.uuid lastBackupTimestamp:lastBackupInfo.creationDate];
+    }
+    
+    [self restoreData];
 }
 
 - (void)restoreData {
@@ -393,6 +407,22 @@ static const int ddLogLevel = DDLogLevelWarning;
             
             NSArray<id<TLRepositoryObject>> *localObjects = [self.twinlife.repositoryService getLocalObjectsWithSupportedSchemaIds:self.supportedSchemaIds];
 
+            // Profiles, contacts and groups all have a twincode: a restored database without any
+            // of them is empty or unusable.  Reject it now while the restore can still be rolled back,
+            // otherwise the commit would also delete every twincode of the account on the server.
+            BOOL hasTwincodeObject = NO;
+            for (id<TLRepositoryObject> object in localObjects) {
+                if (object.twincodeOutbound) {
+                    hasTwincodeObject = YES;
+                    break;
+                }
+            }
+            if (!hasTwincodeObject) {
+                DDLogError(@"%@ No object or twincode in the restored database, this should not happen.", LOG_TAG);
+                [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeEmptyDatabase baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
+                [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+                return;
+            }
             
             NSMutableDictionary<NSUUID *, NSMutableArray<NSUUID *> *> *activeTwincodeIds = [NSMutableDictionary dictionary];
             
@@ -524,10 +554,31 @@ static const int ddLogLevel = DDLogLevelWarning;
     }];
 }
 
+- (void)requestCancel {
+    DDLogVerbose(@"%@ requestCancel", LOG_TAG);
+
+    @synchronized (self) {
+        if (![TLBackupService isCancelableWithRestoreState:self.restoreState]) {
+            DDLogVerbose(@"%@ Already commited, abort cancel", LOG_TAG);
+            return;
+        }
+        self.restoreState = TLRestoreStateCancel;
+    }
+    [self.backupService onRestoreStateChangeWithState:TLRestoreStateCancel restoreContent:self.restoreContent];
+
+    dispatch_async(self.restoreQueue, ^{
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonCancel];
+    });
+}
+
 - (void)cancelWithTerminateReason:(TLBackupServiceTerminateReason)terminateReason {
     DDLogVerbose(@"%@ cancelWithTerminateReason: %d", LOG_TAG, terminateReason);
     
-    if (self.restoreState == TLRestoreStateTerminated) {
+    // ServerCommit and LocalCommit are not checked here: the commit can still fail, either before
+    // the server accepts it or while the images and the database are moved on the device.
+    TLRestoreState restoreState = self.restoreState;
+    if (restoreState == TLRestoreStateTerminated || restoreState == TLRestoreStateSyncingObjects) {
+        DDLogVerbose(@"%@ Already terminated or database commited, abort cancel", LOG_TAG);
         return;
     }
     
@@ -540,9 +591,12 @@ static const int ddLogLevel = DDLogLevelWarning;
         [((TLCryptoDataInput *)inputData) close];
     }
     
-    [self.twinlife.accountService rollbackRestoreWithBlock:^(TLBaseServiceErrorCode status, int incarnationCount) {
-        // NOOP, the restore is canceled so we don't update the incarnation count.
-    }];
+    // Once the server has commited the restore, only the device is cleaned up.
+    if (restoreState != TLRestoreStateLocalCommit) {
+        [self.twinlife.accountService rollbackRestoreWithBlock:^(TLBaseServiceErrorCode status, int incarnationCount) {
+            // NOOP, the restore is canceled so we don't update the incarnation count.
+        }];
+    }
 
     BOOL dbDeleted = [self.twinlife deleteRestoredDatabase];
     
@@ -569,66 +623,101 @@ static const int ddLogLevel = DDLogLevelWarning;
     DDLogVerbose(@"%@ commit", LOG_TAG);
     
     [self executeIfNotCancelledWithBlock:^{
-        self.restoreState = TLRestoreStateCommit;
-        [self.backupService onRestoreStateChangeWithState:self.restoreState restoreContent:self.restoreContent];
+        @synchronized (self) {
+            if (self.restoreState != TLRestoreStateWaitConfirm) {
+                DDLogError(@"%@ Expected state WaitConfirm, got %d, aborting commit", LOG_TAG, self.restoreState);
+                return;
+            }
+            self.restoreState = TLRestoreStateServerCommit;
+        }
+        [self.backupService onRestoreStateChangeWithState:TLRestoreStateServerCommit restoreContent:self.restoreContent];
         
-        [self.twinlife.accountService commitRestoreWithBlock:^(TLBaseServiceErrorCode status, int incarnationCount) {
-            
-            if (status != TLBaseServiceErrorCodeSuccess) {
-                DDLogError(@"%@ Error while committing restore: %d", LOG_TAG, status);
-                
-                if (status == TLBaseServiceErrorCodeTwinlifeOffline) {
-                    if (!self.accountConfiguration || !self.backupHeaderInfo) {
-                        DDLogError(@"%@ Missing data to retry auth: accountConfiguration=%@, backupHeaderInfo=%@", LOG_TAG, self.accountConfiguration, self.backupHeaderInfo);
-                    } else if (self.retryReconnect-- > 0){
-                        [self.twinlife.accountService onDisconnect];
-                        [self.twinlife.accountService restoreChallengeWithAccountConfiguration:self.accountConfiguration backupId:self.backupHeaderInfo.backupId withBlock:^(TLBaseServiceErrorCode status) {
-                            [self commit];
-                        }];
-                        return;
-                    }
-                }
-                
-                [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInternalError baseErrorCode:status];
-                [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
-                return;
-            }
-            
-            TLAccountServiceSecuredConfiguration *accountConfiguration = self.accountConfiguration;
-            
-            if (!accountConfiguration) {
-                DDLogError(@"%@ Error while committing restore: no SecuredAccountConfiguration", LOG_TAG);
-                [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
-                return;
-            }
-            
-            TLBaseServiceErrorCode imagesErrorCode = [self.twinlife.getImageService commitRestoredImages];
+        [self sendCommitRestore];
+    }];
+}
 
-            if (imagesErrorCode != TLBaseServiceErrorCodeSuccess) {
-                if (imagesErrorCode == TLBaseServiceErrorCodeFileNotFound && self.inPlaceRestore) {
-                    DDLogInfo(@"%@ restored images directory not found. This likely means all images are already on the device.", LOG_TAG);
-                } else {
-                    DDLogError(@"%@ Error while committing restored images: %d", LOG_TAG, imagesErrorCode);
-                    [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
-                    return;
-                }
-            }
-            
-            BOOL dbMoveSuccess = [self.twinlife commitRestoredDatabase];
-
-            if (!dbMoveSuccess) {
-                DDLogError(@"%@ Could not move restored DB to main DB", LOG_TAG);
-                [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
-                return;
-            }
-            
-            [self.twinlife.accountService removeRestoreAccountConfiguration];
-            [self.twinlife.accountService restoreAccountSecuredConfigurationWithAccountConfiguration:accountConfiguration restoreCount:incarnationCount];
-            
-            [self prepareObjectsForUpdate];
-            [self updateObjectsAfterRestore];
+- (void)sendCommitRestore {
+    DDLogVerbose(@"%@ sendCommitRestore", LOG_TAG);
+    
+    [self.twinlife.accountService commitRestoreWithBlock:^(TLBaseServiceErrorCode status, int incarnationCount) {
+        [self executeIfNotCancelledWithBlock:^{
+            [self onCommitRestoreWithStatus:status incarnationCount:incarnationCount];
         }];
     }];
+}
+
+- (void)onCommitRestoreWithStatus:(TLBaseServiceErrorCode)status incarnationCount:(int)incarnationCount {
+    DDLogVerbose(@"%@ onCommitRestoreWithStatus: %d incarnationCount: %d", LOG_TAG, status, incarnationCount);
+    
+    if (status != TLBaseServiceErrorCodeSuccess) {
+        DDLogError(@"%@ Error while committing restore: %d", LOG_TAG, status);
+        
+        if (status == TLBaseServiceErrorCodeTwinlifeOffline) {
+            if (!self.accountConfiguration || !self.backupHeaderInfo) {
+                DDLogError(@"%@ Missing data to retry auth: accountConfiguration=%@, backupHeaderInfo=%@", LOG_TAG, self.accountConfiguration, self.backupHeaderInfo);
+            } else if (self.retryReconnect-- > 0){
+                [self.twinlife.accountService onDisconnect];
+                [self.twinlife.accountService restoreChallengeWithAccountConfiguration:self.accountConfiguration backupId:self.backupHeaderInfo.backupId withBlock:^(TLBaseServiceErrorCode status) {
+                    // Ignore the result, we'll try to reconnect again a couple of times if commitRestoreWithBlock fails again.
+                    [self executeIfNotCancelledWithBlock:^{
+                        [self sendCommitRestore];
+                    }];
+                }];
+                return;
+            }
+        }
+        
+        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInternalError baseErrorCode:status];
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        return;
+    }
+    
+    // The server has accepted the commit: from there the restore cannot be rolled back on the server.
+    @synchronized (self) {
+        if (self.restoreState != TLRestoreStateServerCommit) {
+            DDLogWarn(@"%@ Restore terminated while committing, ignoring commit result", LOG_TAG);
+            return;
+        }
+        self.restoreState = TLRestoreStateLocalCommit;
+    }
+    [self.backupService onRestoreStateChangeWithState:TLRestoreStateLocalCommit restoreContent:self.restoreContent];
+    
+    TLAccountServiceSecuredConfiguration *accountConfiguration = self.accountConfiguration;
+    
+    if (!accountConfiguration) {
+        DDLogError(@"%@ Error while committing restore: no SecuredAccountConfiguration", LOG_TAG);
+        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInternalError baseErrorCode:TLBaseServiceErrorCodeLibraryError];
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        return;
+    }
+    
+    TLBaseServiceErrorCode imagesErrorCode = [self.twinlife.getImageService commitRestoredImages];
+    
+    if (imagesErrorCode != TLBaseServiceErrorCodeSuccess) {
+        if (imagesErrorCode == TLBaseServiceErrorCodeFileNotFound && self.inPlaceRestore) {
+            DDLogInfo(@"%@ restored images directory not found. This likely means all images are already on the device.", LOG_TAG);
+        } else {
+            DDLogError(@"%@ Error while committing restored images: %d", LOG_TAG, imagesErrorCode);
+            [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeIOError baseErrorCode:TLBaseServiceErrorCodeNoStorageSpace];
+            [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+            return;
+        }
+    }
+    
+    BOOL dbMoveSuccess = [self.twinlife commitRestoredDatabase];
+    
+    if (!dbMoveSuccess) {
+        DDLogError(@"%@ Could not move restored DB to main DB", LOG_TAG);
+        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeIOError baseErrorCode:TLBaseServiceErrorCodeDatabaseError];
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        return;
+    }
+    
+    [self.twinlife.accountService removeRestoreAccountConfiguration];
+    [self.twinlife.accountService restoreAccountSecuredConfigurationWithAccountConfiguration:accountConfiguration restoreCount:incarnationCount];
+    
+    [self prepareObjectsForUpdate];
+    [self updateObjectsAfterRestore];
 }
 
 - (void)prepareObjectsForUpdate {
@@ -774,6 +863,22 @@ static const int ddLogLevel = DDLogLevelWarning;
             [self updateObjectsAfterRestore];
         }
     }];
+}
+
+/// Terminate a restore which failed before anything was started on the server or in the database.
+- (void)handleErrorAndTerminateWithBackupErrorCode:(TLBackupServiceErrorCode)backupErrorCode baseErrorCode:(TLBaseServiceErrorCode)baseErrorCode {
+    DDLogError(@"%@ handleErrorAndTerminateWithBackupErrorCode: %d baseErrorCode: %d", LOG_TAG, backupErrorCode, baseErrorCode);
+
+    [self.backupService onRestoreErrorWithBackupErrorCode:backupErrorCode baseErrorCode:baseErrorCode];
+
+    NSData *inputData = self.decoder.data;
+    if ([inputData isKindOfClass:TLCryptoDataInput.class]) {
+        [((TLCryptoDataInput *)inputData) close];
+    }
+
+    self.terminateReason = TLBackupServiceTerminateReasonError;
+    self.restoreState = TLRestoreStateTerminated;
+    [self.backupService onTerminateRestoreWithTerminateReason:TLBackupServiceTerminateReasonError];
 }
 
 - (void)executeIfNotCancelledWithBlock:(void (^)(void))block {

@@ -335,9 +335,14 @@ static const int BACKOFF_DELAYS_COUNT = sizeof(BACKOFF_DELAYS) / sizeof(BACKOFF_
         if (!twincodeOutbound) {
             return nil;
         }
-        if ([twincodeOutbound.uuid compareTo:self.peerTwincodeOutboundId] < 0) {
+        if ([twincodeOutbound.uuid compareTo:self.peerTwincodeOutboundId] > 0) {
             return nil;
         }
+
+        // Our outgoing P2P is being opened but the incoming P2P wins: accept it on the same connection.
+        // The outgoing P2P is still tracked by this connection and when it is closed (BUSY from the peer
+        // or open timeout), the connection remains alive for the incoming P2P.
+        return self.connection;
     }
 
     self.connection = [[TLConversationConnection alloc] initWithConversation:self twinlife:twinlife incoming:YES];

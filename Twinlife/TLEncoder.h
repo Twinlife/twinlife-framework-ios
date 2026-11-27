@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2023 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -20,6 +20,10 @@
 - (void)writeZero;
 
 - (void)writeInt:(int32_t)value;
+
+/// Write a length value which must be in the range [0..max].
+/// Raise a TLEncoderException if the length is invalid.
+- (void)writeLength:(int32_t)value max:(int32_t)max;
 
 - (void)writeLong:(int64_t)value;
 

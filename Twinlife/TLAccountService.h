@@ -21,27 +21,66 @@ typedef enum {
 } TLAccountServiceAuthenticationAuthority;
 
 typedef enum {
-    TLAccountServicePresenceAvailable,
-    TLAccountServicePresenceBusy,
-    TLAccountServicePresenceDnd,
-    TLAccountServicePresenceOffline
-} TLAccountServicePresence;
-
-typedef enum {
-    TLAccountServiceAttributeNickname,
-    TLAccountServiceAttributeFirstname,
-    TLAccountServiceAttributeLastname,
-    TLAccountServiceAttributeEmail,
-    TLAccountServiceAttributePassword
-} TLAccountAttribute;
-
-typedef enum {
     // Feature is subscribed through Apple store.
     TLMerchantIdentificationTypeApple,
 
+    // Feature is subscribe through Google store.
+    TLMerchantIdentificationTypeGoogle,
+
+    // Feature is subscribe through Huawei store.
+    TLMerchantIdentificationTypeHuawei,
+
     // Feature is subscribe with an externa site.
-    TLMerchantIdentificationTypeExternal
+    TLMerchantIdentificationTypeExternal,
+
+    // Purchase is made by using some Kreds.
+    TLMerchantIdentificationTypeKreds
 } TLMerchantIdentificationType;
+
+typedef NS_ENUM(NSUInteger, TLSubscriptionStatus) {
+    TLSubscriptionStatusNone,
+    TLSubscriptionStatusPending,
+    TLSubscriptionStatusActive,
+    TLSubscriptionStatusActiveAutoRenew,
+    TLSubscriptionStatusCanceled,
+    TLSubscriptionStatusExpired
+};
+
+//
+// Interface: TLSubscriptionPlan
+//
+
+@interface TLSubscriptionPlan : NSObject
+
+@property (readonly, nonnull) NSString *planId;
+@property (readonly, nonnull) NSString *name;
+@property (readonly) int64_t amount;
+@property (readonly) int64_t amountUnit;
+@property (readonly) int64_t noteClass;
+@property (readonly) int64_t duration;
+
+- (nonnull instancetype)initWithName:(nonnull NSString *)name planId:(nonnull NSString *)planId amount:(int64_t)amount amountUnit:(int64_t)amountUnit noteClass:(int64_t)noteClass duration:(int64_t)duration;
+
+@end
+
+//
+// Interface: TLSubscription
+//
+
+@interface TLSubscription : NSObject
+
+@property (readonly, nonnull) NSString *features;
+@property (readonly, nullable) TLSubscriptionPlan *plan;
+@property (readonly, nonnull) NSString *purchaseToken;
+@property (readonly) TLSubscriptionStatus status;
+@property (readonly) TLMerchantIdentificationType merchant;
+@property (readonly) int64_t validationDate;
+@property (readonly) int64_t expirationDate;
+@property (readonly) int64_t terminationDate;
+
+- (nonnull instancetype)initWithFeatures:(nonnull NSString *)features merchant:(TLMerchantIdentificationType)merchant status:(TLSubscriptionStatus)status plan:(nullable TLSubscriptionPlan *)plan purchaseToken:(nonnull NSString *)purchaseToken validationDate:(int64_t)validationDate expirationDate:(int64_t)expirationDate terminationDate:(int64_t)terminationDate;
+
+@end
 
 //
 // Interface: TLAccountServiceConfiguration
@@ -70,8 +109,6 @@ typedef enum {
 
 - (void)onDeleteAccountWithRequestId:(int64_t)requestId;
 
-- (void)onSubscribeUpdateWithRequestId:(int64_t)requestId errorCode:(TLBaseServiceErrorCode)errorCode;
-
 @end
 
 //
@@ -94,9 +131,16 @@ typedef enum {
 
 - (void)deleteAccountWithRequestId:(int64_t)requestId;
 
-- (void)subscribeFeatureWithRequestId:(int64_t)requestId merchantId:(TLMerchantIdentificationType)merchantId purchaseProductId:(nonnull NSString *)purchaseProductId purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId;
+/// Get the list of subscription plans available from the given merchant.
+- (void)listSubscriptionPlansWithMerchant:(TLMerchantIdentificationType)merchant noteClass:(int64_t)noteClass withBlock:(nonnull void (^)(TLBaseServiceErrorCode status, NSArray<TLSubscriptionPlan *> *_Nullable))block;
 
-- (void)cancelFeatureWithRequestId:(int64_t)requestId merchantId:(TLMerchantIdentificationType)merchantId purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId;
+/// Get the current subscription plan.
+- (void)getCurrentSubscriptionWithBlock:(nonnull void (^)(TLBaseServiceErrorCode status, TLSubscription *_Nullable))block;
+
+/// Subscribe to the product with the given merchant.  If the subscription succeeds, we get the subscription instance.
+- (void)subscribeFeatureWithMerchant:(TLMerchantIdentificationType)merchant purchaseProductId:(nonnull NSString *)purchaseProductId purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId withBlock:(nonnull void (^)(TLBaseServiceErrorCode status, TLSubscription *_Nullable))block;
+
+- (void)cancelFeatureWithMerchant:(TLMerchantIdentificationType)merchant purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId withBlock:(nonnull void (^)(TLBaseServiceErrorCode status, TLSubscription *_Nullable))block;
 
 - (void)restoreAccountSecuredConfigurationWithAccountConfiguration:(nonnull TLAccountServiceSecuredConfiguration *)accountConfiguration restoreCount:(int)restoreCount;
 

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -281,6 +281,14 @@ static const int64_t CHUNK_SIZE = 256 * 1024;
     } else {
         return [connection operationNotSupportedWithConnection:connection descriptor:fileDescriptor];
     }
+}
+
+/// The operation expired, check if the descriptor must be updated.
+/// Returns YES if the descriptor must have its sent date marked with a failure.
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ expireWithDescriptor: %@", LOG_TAG, descriptor);
+
+    return YES;
 }
 
 - (NSString *)description {

@@ -1,11 +1,12 @@
 /*
- *  Copyright (c) 2015-2025 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import "TLDatabaseServiceProvider.h"
@@ -36,6 +37,26 @@ typedef enum {
 @class TLConversationServiceOperation;
 @class TLConversationService;
 @class TLPushFileOperation;
+@class TLSerializerFactory;
+@class TLTwinlifeModule;
+
+//
+// Protocol: TLConversationServiceProviderObserver
+//
+
+/// The observer notified by the conversation service provider.  It also gives the helpers
+/// that the provider needs and which don't depend on the database.
+@protocol TLConversationServiceProviderObserver <TLDatabaseServiceObserver>
+
+/// The conversations were deleted from the database.
+- (void)notifyDeletedConversationWithList:(nonnull NSArray<TLConversationImpl *> *)list;
+
+- (nonnull TLSerializerFactory *)serializerFactory;
+
+/// Check whether the process which owns the lock identifier is still active.
+- (BOOL)isProcessActive:(int)lockIdentifier date:(int64_t)date;
+
+@end
 
 @interface TLConversationServiceProvider : TLDatabaseServiceProvider <TLConversationsCleaner>
 
@@ -45,7 +66,9 @@ typedef enum {
 
 + (int)fromDescriptorAnnotationType:(TLDescriptorAnnotationType)type;
 
-- (nonnull instancetype)initWithService:(nonnull TLConversationService *)service database:(nonnull TLDatabaseService *)database;
+- (nonnull instancetype)initWithObserver:(nonnull id<TLConversationServiceProviderObserver>)observer database:(nonnull TLDatabaseService *)database;
+
+- (void)configureWithModules:(nonnull NSArray<TLTwinlifeModule *> *)modules;
 
 - (nonnull NSMutableArray<id<TLConversation>> *)listConversationsWithFilter:(nullable TLFilter *)filter;
 
@@ -161,7 +184,7 @@ typedef enum {
 - (nullable TLDescriptor *)createDescriptorWithConversation:(nonnull id<TLConversation>)conversation createBlock:(nonnull TLDescriptor * _Nullable (^)(int64_t descriptorId, int64_t conversationId, int64_t sequenceId))block;
 
 /// Create an invitation for the group and check if there are enough room for the new member.
-- (nullable TLInvitationDescriptor *)createInvitationWithConversation:(nonnull id<TLConversation>)conversation group:(nonnull id<TLGroupConversation>)group name:(nonnull NSString *)name publicKey:(nullable NSString *)publicKey;
+- (nullable TLInvitationDescriptor *)createInvitationWithConversation:(nonnull id<TLConversation>)conversation group:(nonnull TLGroupConversationImpl *)group name:(nonnull NSString *)name publicKey:(nullable NSString *)publicKey;
 
 - (TLConversationServiceProviderResult)insertOrUpdateDescriptorWithConversation:(nonnull id<TLConversation>)conversation descriptor:(nonnull TLDescriptor *)descriptor;
 

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -314,7 +314,7 @@ static TLSerializer *AUDIO_DESCRIPTOR_SERIALIZER_1 = nil;
     
     NSArray<NSString *> *args = [TLDescriptor extractWithContent:content];
     int64_t end = [TLDescriptor extractLongWithArgs:args position:1 defaultValue:0];
-    NSString *extension = [TLDescriptor extractStringWithArgs:args position:2 defaultValue:nil];
+    NSString *extension = [TLFileDescriptor checkExtension:[TLDescriptor extractStringWithArgs:args position:2 defaultValue:nil]];
     
     self = [super initWithDescriptorId:descriptorId conversationId:conversationId sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags length:length end:end extension:extension];
     if (self) {

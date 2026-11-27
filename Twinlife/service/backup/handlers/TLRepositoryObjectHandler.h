@@ -20,6 +20,7 @@
 @property (nullable) TLTwincodeInbound *twincodeInbound;
 @property (nullable) TLTwincodeOutbound *twincodeOutbound;
 @property (nullable) TLTwincodeOutbound *peerTwincodeOutbound;
+@property (readonly) int64_t creationDate;
 @property int64_t modificationDate;
 
 @end

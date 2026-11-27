@@ -152,7 +152,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     self = [super initWithTwinlife:twinlife];
     
     if (self) {
-        _serviceProvider = [[TLNotificationServiceProvider alloc] initWithService:self database:twinlife.databaseService];
+        _serviceProvider = [[TLNotificationServiceProvider alloc] initWithObserver:self database:twinlife.databaseService];
     }
     return self;
 }

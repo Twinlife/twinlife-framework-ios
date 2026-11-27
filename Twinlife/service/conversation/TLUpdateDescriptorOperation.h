@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -19,7 +19,7 @@
 // Update operation flags (must match the same values as on Java implementation).
 #define TL_UPDATE_MESSAGE      0x01
 #define TL_UPDATE_COPY_ALLOWED 0x02
-#define TL_UPDATE_EXPIRATION   0x08
+#define TL_UPDATE_EXPIRATION   0x04
 
 @interface TLUpdateDescriptorOperation : TLConversationServiceOperation
 

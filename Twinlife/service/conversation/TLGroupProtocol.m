@@ -86,19 +86,11 @@
         return nil;
     }
 
-    NSString *rosterId = (NSString *)[twincode getAttributeWithName:TL_ROSTER_ID];
-    if (!rosterId) {
+    NSObject *rosterId = [twincode getAttributeWithName:TL_ROSTER_ID];
+    if (![rosterId isKindOfClass:[NSString class]]) {
         return nil;
     }
-
-    NSArray<NSString *> *parts = [rosterId componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@":"]];
-    if (parts.count != 2) {
-        return nil;
-    }
-
-    NSUUID *rId = [NSUUID toUUID:parts[0]];
-    NSUUID *schemaId = [NSUUID toUUID:parts[1]];
-    return rId && schemaId ? [[TLRosterId alloc] initWithId:rId schemaId:schemaId] : nil;
+    return [TLRosterId createWithValue:(NSString *)rosterId];
 }
 
 + (void)setSecureRosterId:(nonnull NSMutableArray<TLAttributeNameValue *> *)attributes rosterId:(nonnull TLRosterId *)rosterId {

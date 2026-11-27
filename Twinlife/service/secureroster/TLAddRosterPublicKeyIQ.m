@@ -87,7 +87,7 @@
 
     [super appendTo:string];
 
-    [string appendFormat:@" rosterId=%@ newKeyId=%@", self.rosterId, self.keyId];
+    [string appendFormat:@" signingKeyId=%@ newKeyId=%@", self.signingKeyId, self.keyId];
 }
 
 - (NSString *)description {

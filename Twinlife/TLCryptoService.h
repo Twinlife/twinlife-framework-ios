@@ -127,6 +127,10 @@
 
 - (nullable NSData *)signContentRawWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound content:(nonnull NSData *)content;
 
+/// Sign the content as is with the twincode Ed25519 private key: there is no version, no key identifier
+/// prefix and no pre-hash.  The signature can be verified by standard Ed25519 verifiers (JWS RFC 8037).
+- (nullable NSData *)signRawWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound content:(nonnull NSData *)content;
+
 /// Verify the signature of the twincode attributes by using the public key encoded in Base64url
 /// or by using the public key already associated with the twincodeOutbound object.
 - (nonnull TLVerifyResult *)verifyWithPublicKey:(nonnull NSString *)publicKey twincodeId:(nonnull NSUUID *)twincodeId attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes signature:(nonnull NSData *)signature;
@@ -134,6 +138,11 @@
 - (nonnull TLVerifyResult *)verifyWithTwincode:(nonnull TLTwincodeOutbound *)twincode attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes signature:(nonnull NSData *)signature;
  
 - (TLBaseServiceErrorCode)verifyContentWithPublicKey:(nonnull TLPublicKeyData *)publicKey keyId:(nonnull NSUUID *)keyId content:(nonnull NSData *)content signature:(nonnull NSData *)signature;
+
+/// Verify a pure Ed25519 signature of the content with the given public key.  This is the counterpart
+/// of signRawWithTwincode:content:: the content is verified as is, without the version and key identifier
+/// prefix used by verifyContentWithPublicKey:keyId:content:signature:.
+- (TLBaseServiceErrorCode)verifyRawWithPublicKey:(nonnull TLPublicKeyData *)publicKey content:(nonnull NSData *)content signature:(nonnull NSData *)signature;
 
 /// Encrypt by using the encryption keys defined for the `cipherTwincode` for a message to the
 /// `targetTwincode`.  Give in the message the public keys used by the `senderTwincode`

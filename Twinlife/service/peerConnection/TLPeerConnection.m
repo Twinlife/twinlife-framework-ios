@@ -41,6 +41,7 @@
 #import "TLTwinlifeImpl.h"
 #import "TLSdp.h"
 #import "TLBinaryPacketIQ.h"
+#import "TLDecoder.h"
 
 #if 0
 #define DEBUG_ICE 1
@@ -323,6 +324,7 @@ TL_CREATE_ASSERT_POINT(SET_REMOTE_FAILURE, 306)
 TL_CREATE_ASSERT_POINT(ENCRYPT_ERROR, 307)
 TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_1, 308)
 TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_2, 309)
+TL_CREATE_ASSERT_POINT(INVALID_CREATE_INCOMING, 310)
 
 @end
 
@@ -343,7 +345,7 @@ TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_2, 309)
 @property (readonly, nonnull) TLTransportCandidateList *pendingCandidates;
 
 @property (readonly) BOOL initiator;
-@property (readonly, nonnull) TLBaseServiceImplConfiguration *configuration;
+@property (readonly, nonnull) TLConfiguration *configuration;
 @property (readonly, nullable) TLNotificationContent *notificationContent;
 @property (nullable) RTC_OBJC_TYPE(RTCPeerConnection) *peerConnection;
 @property (nullable) RTC_OBJC_TYPE(RTCPeerConnectionFactory) *peerConnectionFactory;
@@ -573,7 +575,7 @@ TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_2, 309)
 
 @implementation TLPeerConnection
 
-- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId sessionKeyPair:(nullable id<TLSessionKeyPair>)sessionKeyPair peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive notificationContent:(nonnull TLNotificationContent*)notificationContent configuration:(nonnull TLBaseServiceImplConfiguration *)configuration delegate:(nonnull id<TLPeerConnectionDelegate>)delegate {
+- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId sessionKeyPair:(nullable id<TLSessionKeyPair>)sessionKeyPair peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive notificationContent:(nonnull TLNotificationContent*)notificationContent configuration:(nonnull TLConfiguration *)configuration delegate:(nonnull id<TLPeerConnectionDelegate>)delegate {
     DDLogVerbose(@"%@ initWithPeerConnectionService: %@ peerId: %@ offer: %@ offerToReceive: %@ notificationContent: %@ configuration: %@", LOG_TAG, peerConnectionService, peerId, offer, offerToReceive, notificationContent, configuration);
     
     self = [super init];
@@ -637,7 +639,7 @@ TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_2, 309)
     return self;
 }
 
-- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive configuration:(nonnull TLBaseServiceImplConfiguration *)configuration sdp:(nonnull TLSdp *)sdp {
+- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive configuration:(nonnull TLConfiguration *)configuration sdp:(nonnull TLSdp *)sdp {
     DDLogVerbose(@"%@ initWithPeerConnectionService: %@ sessionId: %@ peerId: %@ offer: %@ offerToReceive: %@ configuration: %@ sdp: %@", LOG_TAG, peerConnectionService, sessionId, peerId, offer, offerToReceive, configuration, sdp);
     
     self = [super init];
@@ -714,6 +716,12 @@ TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_2, 309)
         _peerMajorVersion = 1;
         _peerMinorVersion = 0;
     }
+}
+
+- (BOOL)canCreateIncomingPeerConnection {
+    DDLogVerbose(@"%@ canCreateIncomingPeerConnection", LOG_TAG);
+
+    return !self.initiator && self.peerConnection == nil;
 }
 
 - (void)createIncomingPeerConnectionWithSessionDescription:(nullable RTC_OBJC_TYPE(RTCSessionDescription) *)sessionDescription dataChannelDelegate:(nullable id<TLPeerConnectionDataChannelDelegate>)dataChannelDelegate delegate:(nonnull id<TLPeerConnectionDelegate>)delegate withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, NSUUID *_Nullable peerConnectionId))block {
@@ -991,7 +999,7 @@ TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_2, 309)
     // We avoid the creation and initialization of audio threads, audio devices, codecs and WebRTC media engine.
     // However, if the media aware peer connection factory is available, we are going to use it.
     TLPeerConnectionFactory *peerConnectionFactory;
-    self.withMedia = (self.offer.audio || self.offer.video || self.offer.videoBell);
+    self.withMedia = (self.offer.audio || self.offer.video);
     peerConnectionFactory = [self.peerConnectionService getPeerConnectionFactoryWithMedia:self.withMedia];
     self.peerConnectionFactory = peerConnectionFactory.factory;
 
@@ -2100,11 +2108,19 @@ TL_CREATE_ASSERT_POINT(DECRYPT_ERROR_2, 309)
         // A continuation without a first frame (the peer failed to send it): the message cannot be re-assembled.
         if (self.outDataFrames.count == 0) {
             DDLogWarn(@"%@ dropping continuation frame without first frame for %@", LOG_TAG, self.uuid);
+            [self incrementStatCounterWithStatType:TLPeerConnectionServiceStatTypeIqReceiveErrorCount];
+            return;
+        }
+        // Too many frames: the re-assembled message would exceed the maximum data length, reject it.
+        if (self.outDataFrames.count > TL_MAX_DATA_LENGTH / MAX_FRAME_SIZE) {
+            DDLogWarn(@"%@ dropping message with too many frames for %@", LOG_TAG, self.uuid);
+            [self.outDataFrames removeAllObjects];
+            [self incrementStatCounterWithStatType:TLPeerConnectionServiceStatTypeIqReceiveErrorCount];
             return;
         }
         NSData *frame = [buffer.data subdataWithRange:NSMakeRange(1, buffer.data.length - 1)];
         [self.outDataFrames addObject:frame];
-        
+
         if (flags == FLAG_FIN) {
             int length = 0;
             for (NSData *lFrame in self.outDataFrames) {

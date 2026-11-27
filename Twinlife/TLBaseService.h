@@ -96,7 +96,8 @@ typedef enum {
     TLBaseServiceErrorCodeDatabaseCorruption,
     TLBaseServiceErrorCodeRestoreInProgress,
     TLBaseServiceErrorCodeAccountRestored,
-    TLBaseServiceErrorCodeExists
+    TLBaseServiceErrorCodeExists,
+    TLBaseServiceErrorCodeDatabaseDowngradeError  // The database was created by a newer version of the application.
 } TLBaseServiceErrorCode;
 
 /**
@@ -198,7 +199,6 @@ typedef enum {
 @property TLBaseServiceId baseServiceId;
 @property (nonnull) NSString *version;
 @property (getter=isServiceOn) BOOL serviceOn;
-@property (nonnull) NSMutableArray *turnServers;
 
 - (nonnull instancetype)initWithBaseServiceId:(TLBaseServiceId)baseServiceId version:(nonnull NSString *)version serviceOn:(BOOL)serviceOn;
 

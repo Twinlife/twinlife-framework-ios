@@ -73,17 +73,36 @@ typedef enum {
 @end
 
 //
+// Protocol: TLImageServiceProviderObserver
+//
+
+/// The observer notified by the image service provider.
+@protocol TLImageServiceProviderObserver <TLDatabaseServiceObserver>
+
+/// The image was deleted from the database.
+- (void)notifyDeletedWithImageId:(nonnull TLImageId *)imageId publicId:(nonnull NSUUID *)publicId;
+
+@end
+
+//
 // Interface: TLImageServiceProvider
 //
 
 @interface TLImageServiceProvider : TLDatabaseServiceProvider <TLImagesCleaner>
 
-- (nonnull instancetype)initWithService:(nonnull TLImageService *)service database:(nonnull TLDatabaseService *)database;
+- (nonnull instancetype)initWithObserver:(nonnull id<TLImageServiceProviderObserver>)observer database:(nonnull TLDatabaseService *)database;
 
 /// Store in the database a new image with the given imageId and thumbnail data.
 - (nullable TLExportedImageId *)createImageWithImageId:(nonnull NSUUID *)imageId locale:(BOOL)locale thumbnail:(nonnull NSData *)thumbnail imageShas:(nonnull NSData *)imageShas remain1Size:(int64_t)remain1Size remain2Size:(int64_t)remain2Size;
 
+/// Save the thumbnail of an image downloaded from the server.  The image status is updated
+/// only when the image is a remote image: an image we own or a local image keeps its status
+/// so that it is still deleted on the server when it is removed.  Returns YES if the image was updated.
 - (BOOL)importImageWithImageId:(nonnull TLImageId *)imageId status:(TLImageStatusType)status thumbnail:(nonnull NSData *)thumbnail imageSha:(nonnull NSData *)imageSha;
+
+/// Update the status of a remote image (for example to mark it as missing on the server).
+/// Images we own and local images are not modified.
+- (void)setRemoteImageStatusWithImageId:(nonnull TLImageId *)imageId status:(TLImageStatusType)status;
 
 /// Store in the database a copy of the image after we received the new imageId from the server.
 - (nullable TLExportedImageId *)copyImageWithImageId:(nonnull NSUUID *)imageId copiedFromImageId:(nonnull TLImageId *)copiedFromImageId;
@@ -100,7 +119,8 @@ typedef enum {
 /// Delete the image from the database.
 - (nullable TLImageDeleteInfo *)deleteImageWithImageId:(nonnull TLImageId *)imageId localOnly:(BOOL)localOnly;
 
-/// Delete the remote image from the database.  Return UUID when the remote image was found and removed.
+/// Delete the remote image from the database.  Images we own and local images are not removed.
+/// Return the public image id when the image was removed and its cached files can be deleted.
 /// Return nil if the remote imageId was not found, or, this image must not be evicted.
 - (nullable NSUUID *)evictImageWithImageId:(nonnull TLImageId *)imageId;
 

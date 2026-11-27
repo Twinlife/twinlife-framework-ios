@@ -1,9 +1,10 @@
 /*
- *  Copyright (c) 2023-2024 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import <CocoaLumberjack.h>
@@ -30,12 +31,12 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLDatabaseServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLBaseService *)service database:(nonnull TLDatabaseService *)database sqlCreate:(nonnull NSString *)sqlCreate table:(TLDatabaseTable)table {
-    DDLogVerbose(@"%@ initWithService: %@ database: %@ sqlCreate: %@ table: %d", LOG_TAG, service, database, sqlCreate, table);
+- (nonnull instancetype)initWithObserver:(nonnull id<TLDatabaseServiceObserver>)observer database:(nonnull TLDatabaseService *)database sqlCreate:(nonnull NSString *)sqlCreate table:(TLDatabaseTable)table {
+    DDLogVerbose(@"%@ initWithObserver: %@ database: %@ sqlCreate: %@ table: %d", LOG_TAG, observer, database, sqlCreate, table);
     
     self = [super init];
     if (self) {
-        _service = service;
+        _observer = observer;
         _database = database;
         _createTable = sqlCreate;
         _table = table;
@@ -78,29 +79,21 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self.database inDatabase:block];
 }
 
-- (void)inTransaction:(nonnull __attribute__((noescape)) void (^)(TLTransaction *_Nonnull transaction))block {
+- (TLBaseServiceErrorCode)inTransaction:(nonnull __attribute__((noescape)) void (^)(TLTransaction *_Nonnull transaction))block {
     DDLogVerbose(@"%@ inTransaction: %@", LOG_TAG, block);
     
     TLBaseServiceErrorCode result = [self.database inTransaction:block];
     if (result != TLBaseServiceErrorCodeSuccess) {
-        [self.service onDatabaseErrorWithCode:result];
+        [self.observer onDatabaseErrorWithCode:result];
     }
+    return result;
 }
 
 - (void)deleteWithObject:(nonnull id<TLDatabaseObject>)object {
-    DDLogVerbose(@"%@ deleteObjectWithObjectId: %@", LOG_TAG, object);
+    DDLogVerbose(@"%@ deleteWithObject: %@", LOG_TAG, object);
     
     [self inTransaction:^(TLTransaction *transaction) {
         [transaction deleteWithObject:object];
-        [transaction commit];
-    }];
-}
-
-- (void)deleteWithUUID:(nonnull NSUUID *)objectId {
-    DDLogVerbose(@"%@ deleteWithUUID: %@", LOG_TAG, objectId);
-    
-    [self inTransaction:^(TLTransaction *transaction) {
-        [transaction deleteWithId:objectId table:self.table];
         [transaction commit];
     }];
 }

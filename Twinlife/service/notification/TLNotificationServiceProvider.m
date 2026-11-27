@@ -71,7 +71,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @interface TLNotificationServiceProvider ()
 
-@property (readonly, nonnull) TLNotificationService *notificationService;
+@property (readonly, nonnull) id<TLNotificationServiceProviderObserver> notificationObserver;
 
 + (TLNotificationType)toNotificationType:(int)type;
 
@@ -88,12 +88,12 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLNotificationServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLNotificationService *)service database:(nonnull TLDatabaseService *)database {
-    DDLogVerbose(@"%@: initWithService: %@", LOG_TAG, service);
+- (nonnull instancetype)initWithObserver:(nonnull id<TLNotificationServiceProviderObserver>)observer database:(nonnull TLDatabaseService *)database {
+    DDLogVerbose(@"%@: initWithObserver: %@", LOG_TAG, observer);
 
-    self = [super initWithService:service database:database sqlCreate:NOTIFICATION_TABLE table:TLDatabaseTableNotification];
+    self = [super initWithObserver:observer database:database sqlCreate:NOTIFICATION_TABLE table:TLDatabaseTableNotification];
     if (self) {
-        _notificationService = service;
+        _notificationObserver = observer;
     }
     return self;
 }
@@ -223,7 +223,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     }
 
     if (deletedNotifications.count > 0) {
-        [self.notificationService notifyCanceledWithList:deletedNotifications];
+        [self.notificationObserver notifyCanceledWithList:deletedNotifications];
     }
 }
 
@@ -245,7 +245,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         if (database) {
             FMResultSet *resultSet = [database executeQuery:query.sql withArgumentsInArray:query.sqlParams];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
                 return;
             }
             if ([resultSet next]) {
@@ -299,7 +299,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         if (database) {
             FMResultSet *resultSet = [database executeQuery:query.sql withArgumentsInArray:query.sqlParams];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
                 return;
             }
             while ([resultSet next]) {
@@ -342,7 +342,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                                       " LEFT JOIN repository AS owner ON r.owner=owner.id"
                                       " GROUP BY owner.uuid"];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
                 return;
             }
             while ([resultSet next]) {

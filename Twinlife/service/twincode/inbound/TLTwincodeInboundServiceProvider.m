@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2025 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -7,6 +7,7 @@
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import <CocoaLumberjack.h>
@@ -51,10 +52,10 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLTwincodeInboundServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLTwincodeInboundService *)service database:(nonnull TLDatabaseService *)database {
-    DDLogVerbose(@"%@ initWithService: %@ database: %@", LOG_TAG, service, database);
+- (nonnull instancetype)initWithObserver:(nonnull id<TLDatabaseServiceObserver>)observer database:(nonnull TLDatabaseService *)database {
+    DDLogVerbose(@"%@ initWithObserver: %@ database: %@", LOG_TAG, observer, database);
 
-    self = [super initWithService:service database:database sqlCreate:TWINCODE_INBOUND_CREATE_TABLE table:TLDatabaseTableTwincodeInbound];
+    self = [super initWithObserver:observer database:database sqlCreate:TWINCODE_INBOUND_CREATE_TABLE table:TLDatabaseTableTwincodeInbound];
     if (self) {
         self.database.twincodeInboundFactory = self;
     }
@@ -87,7 +88,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                               " ti.twincodeOutbound, ti.modificationDate, ti.capabilities, ti.attributes"
                               " FROM twincodeInbound AS ti WHERE ti.modificationDate > ?", [NSNumber numberWithLongLong:lastSuspendDate]];
     if (!resultSet) {
-        [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+        [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
         return 0;
     }
     while ([resultSet next]) {
@@ -194,7 +195,8 @@ static const int ddLogLevel = DDLogLevelWarning;
     [twincodeInbound importWithAttributes:attributes modificationDate:modificationDate];
     [self inTransaction:^(TLTransaction *transaction) {
         NSObject *content = [TLDatabaseService toObjectWithData:[twincodeInbound serialize]];
-        [transaction executeUpdate:@"UPDATE twincodeInbound SET capabilities=?, modificationDate=?, attributes=? WHERE id=?", [twincodeInbound.identifier identifierNumber], twincodeInbound.capabilities, [NSNumber numberWithLongLong:modificationDate], content];
+        NSObject *cap = [TLDatabaseService toObjectWithString:twincodeInbound.capabilities];
+        [transaction executeUpdate:@"UPDATE twincodeInbound SET capabilities=?, modificationDate=?, attributes=? WHERE id=?", cap, [NSNumber numberWithLongLong:modificationDate], content, [twincodeInbound.identifier identifierNumber]];
         [transaction commit];
     }];
 }
@@ -288,7 +290,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                             toUpdate = [[NSMutableArray alloc] init];
                         }
                         [toUpdate addObject:twincodeInbound];
-                        [self.service.twinlife assertionWithAssertPoint:[TLTwincodeAssertPoint RECOVER_FACTORY_ID], [TLAssertValue initWithTwincodeInbound:twincodeInbound], nil];
+                        [self.observer assertionWithAssertPoint:[TLTwincodeAssertPoint RECOVER_FACTORY_ID], [TLAssertValue initWithTwincodeInbound:twincodeInbound], nil];
                     }
                 }
             }
@@ -312,13 +314,13 @@ static const int ddLogLevel = DDLogLevelWarning;
 
             if (twincodeOutbound) {
                 TLTwincodeInbound *twincodeInbound = [transaction storeTwincodeInboundWithTwincode:twincodeInfo.twincodeInboundId twincodeOutbound:twincodeOutbound twincodeFactoryId:twincodeInfo.twincodeFactoryId attributes:nil modificationDate:now];
-                [self.service.twinlife assertionWithAssertPoint:[TLTwincodeAssertPoint RECOVER_TWINCODE_IN], [TLAssertValue initWithTwincodeInbound:twincodeInbound], nil];
+                [self.observer assertionWithAssertPoint:[TLTwincodeAssertPoint RECOVER_TWINCODE_IN], [TLAssertValue initWithTwincodeInbound:twincodeInbound], nil];
             } else {
                 if (result == nil) {
                     result = [[NSMutableArray alloc] init];
                 }
                 [result addObject:twincodeInfo];
-                [self.service.twinlife assertionWithAssertPoint:[TLTwincodeAssertPoint UNKNOWN_TWINCODE], [TLAssertValue initWithTwincodeId:twincodeInfo.twincodeOutboundId], [TLAssertValue initWithTwincodeId:twincodeInfo.twincodeInboundId], [TLAssertValue initWithTwincodeId:twincodeInfo.twincodeFactoryId], nil];
+                [self.observer assertionWithAssertPoint:[TLTwincodeAssertPoint UNKNOWN_TWINCODE], [TLAssertValue initWithTwincodeId:twincodeInfo.twincodeOutboundId], [TLAssertValue initWithTwincodeId:twincodeInfo.twincodeInboundId], [TLAssertValue initWithTwincodeId:twincodeInfo.twincodeFactoryId], nil];
             }
         }
         [transaction commit];

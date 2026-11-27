@@ -26,6 +26,7 @@
 @class TLNetworkLock;
 @class TLPeerCallService;
 @class TLCryptoService;
+@class TLConfiguration;
 
 //
 // Interface: TLPeerConnectionFactory ()
@@ -49,7 +50,7 @@
 @property (readonly, nonnull) TLPeerCallService *peerCallService;
 @property (readonly, nonnull) TLCryptoService *cryptoService;
 @property (readonly, nonnull) NSMutableDictionary<NSUUID *, TLPeerConnection *> *peerConnections;
-@property (nonnull) TLBaseServiceImplConfiguration *configuration;
+@property (nonnull) TLConfiguration *configuration;
 @property (nonnull) NSArray<TLTurnServer *> *turnServers;
 @property (readonly, nonnull) dispatch_queue_t executorQueue;
 @property (nullable) TLNetworkLock *networkLock;

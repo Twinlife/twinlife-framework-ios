@@ -1,15 +1,17 @@
 /*
- *  Copyright (c) 2017-2024 twinlife SA.
+ *  Copyright (c) 2017-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import "TLNotificationService.h"
 #import "TLBaseServiceImpl.h"
+#import "TLNotificationServiceProvider.h"
 
 //
 // Interface: TLNotification ()
@@ -28,12 +30,8 @@
 // Interface: TLNotificationService ()
 //
 
-@class TLNotificationServiceProvider;
-
-@interface TLNotificationService ()
+@interface TLNotificationService ()<TLNotificationServiceProviderObserver>
 
 @property (readonly, nonnull) TLNotificationServiceProvider *serviceProvider;
-
-- (void)notifyCanceledWithList:(nonnull NSArray<NSUUID *> *)list;
 
 @end

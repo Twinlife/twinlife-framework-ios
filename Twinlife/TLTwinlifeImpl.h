@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2013-2025 twinlife SA.
+ *  Copyright (c) 2013-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -9,6 +9,7 @@
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 #include <stdatomic.h>
 #include <notify.h>
@@ -43,7 +44,6 @@
 
 @class TLSerializerFactory;
 @class FMDatabaseQueue;
-@class TLBaseServiceImplConfiguration;
 @class TLTwinlifeSecuredConfiguration;
 @class TLProxyDescriptor;
 @class TLBinaryPacketIQ;
@@ -53,8 +53,7 @@
 @class TLCryptoService;
 @class TLBackupService;
 @class TLSecureRosterService;
-
-typedef void (^TLBinaryPacketListener) (TLBinaryPacketIQ * _Nonnull iq);
+@class TLConfiguration;
 
 @interface TLTwinlife () <TLServerConnectionDelegate>
 
@@ -93,6 +92,7 @@ typedef void (^TLBinaryPacketListener) (TLBinaryPacketIQ * _Nonnull iq);
 @property (nullable) TLServerConnection *serverConnection;
 @property (nullable) NSString *model;
 @property (nullable) NSString *resource;
+@property (nullable) NSArray<TLTwinlifeModule *> *modules;
 
 @property BOOL inBackground;
 
@@ -120,8 +120,6 @@ typedef void (^TLBinaryPacketListener) (TLBinaryPacketIQ * _Nonnull iq);
 @property int64_t startSuspendTime;
 
 + (nonnull TLTwinlife *)sharedTwinlife;
-
-+ (int64_t)newRequestId;
 
 + (BOOL)MANAGEMENT_REPORT_IOS_ID;
 
@@ -151,9 +149,7 @@ typedef void (^TLBinaryPacketListener) (TLBinaryPacketIQ * _Nonnull iq);
 
 - (BOOL)isProcessActive:(int)lockIdentifier date:(int64_t)date;
 
-- (void)addPacketListener:(nonnull TLBinaryPacketIQSerializer *)serializer listener:(nonnull TLBinaryPacketListener)listener;
-
-- (void)onUpdateConfigurationWithConfiguration:(nonnull TLBaseServiceImplConfiguration *)configuration;
+- (void)onUpdateConfigurationWithConfiguration:(nonnull TLConfiguration *)configuration;
 
 - (void)onSignIn;
 
@@ -179,12 +175,18 @@ typedef void (^TLBinaryPacketListener) (TLBinaryPacketIQ * _Nonnull iq);
 /// file which is renamed on success: when the snapshot file exists, it is complete.
 - (BOOL)snapshotDatabaseWithPath:(nonnull NSString *)snapshotPath;
 
+/// Open a database snapshot created by `snapshotDatabaseWithPath`.  The caller must close the database queue.
+/// Returns nil if the snapshot cannot be opened.
+- (nullable FMDatabaseQueue *)openDatabaseSnapshotWithPath:(nonnull NSString *)snapshotPath;
+
 /// Close the database and erase the existing database files before installing a migrated database.
 - (void)deleteDatabaseForMigration;
 
 - (void)prepareForRestart;
 
 - (nonnull NSString *)toBareJIDWithUsername:(nonnull NSString *)username;
+
+- (nonnull NSMutableDictionary<NSString *, NSString *> *)getServicesVersion;
 
 /// Compute the wall clock adjustment between the server and our local clock.
 /// This time correction is applied to times that we received from the server.

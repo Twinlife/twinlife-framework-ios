@@ -30,6 +30,7 @@
 +(nonnull TLAssertPoint *)ENCRYPT_ERROR;
 +(nonnull TLAssertPoint *)DECRYPT_ERROR_1;
 +(nonnull TLAssertPoint *)DECRYPT_ERROR_2;
++(nonnull TLAssertPoint *)INVALID_CREATE_INCOMING;
 
 @end
 
@@ -54,10 +55,15 @@
 @property (nullable) id<TLSessionKeyPair> keyPair;
 
 /// Create an outgoing P2P connection.
-- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId sessionKeyPair:(nullable id<TLSessionKeyPair>)sessionKeyPair peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive notificationContent:(nonnull TLNotificationContent*)notificationContent configuration:(nonnull TLBaseServiceImplConfiguration *)configuration delegate:(nonnull id<TLPeerConnectionDelegate>)delegate;
+- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId sessionKeyPair:(nullable id<TLSessionKeyPair>)sessionKeyPair peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive notificationContent:(nonnull TLNotificationContent*)notificationContent configuration:(nonnull TLConfiguration *)configuration delegate:(nonnull id<TLPeerConnectionDelegate>)delegate;
 
 /// Create an incoming P2P connection.
-- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive configuration:(nonnull TLBaseServiceImplConfiguration *)configuration sdp:(nonnull TLSdp *)sdp;
+- (nonnull instancetype)initWithPeerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService sessionId:(nonnull NSUUID *)sessionId peerId:(nonnull NSString *)peerId offer:(nonnull TLOffer *)offer offerToReceive:(nonnull TLOfferToReceive *)offerToReceive configuration:(nonnull TLConfiguration *)configuration sdp:(nonnull TLSdp *)sdp;
+
+/// Check whether this P2P connection can be created as an incoming P2P connection: we must not be the initiator
+/// of the P2P session and the WebRTC peer connection must not have been created yet.
+/// @return true if createIncomingPeerConnectionWithSessionDescription can be called.
+- (BOOL)canCreateIncomingPeerConnection;
 
 - (void)createIncomingPeerConnectionWithSessionDescription:(nullable RTC_OBJC_TYPE(RTCSessionDescription) *)sessionDescription dataChannelDelegate:(nullable id<TLPeerConnectionDataChannelDelegate>)dataChannelDelegate delegate:(nonnull id<TLPeerConnectionDelegate>)delegate withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, NSUUID *_Nullable peerConnectionId))block;
 

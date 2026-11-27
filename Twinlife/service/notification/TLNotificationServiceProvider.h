@@ -23,9 +23,21 @@
 
 @protocol TLNotificationServiceNotification;
 
+//
+// Protocol: TLNotificationServiceProviderObserver
+//
+
+/// The observer notified by the notification service provider.
+@protocol TLNotificationServiceProviderObserver <TLDatabaseServiceObserver>
+
+/// The notifications were deleted from the database.
+- (void)notifyCanceledWithList:(nonnull NSArray<NSUUID *> *)list;
+
+@end
+
 @interface TLNotificationServiceProvider : TLDatabaseServiceProvider <TLDatabaseObjectFactory, TLNotificationsCleaner>
 
-- (nonnull instancetype)initWithService:(nonnull TLNotificationService *)service database:(nonnull TLDatabaseService *)database;
+- (nonnull instancetype)initWithObserver:(nonnull id<TLNotificationServiceProviderObserver>)observer database:(nonnull TLDatabaseService *)database;
 
 - (nonnull NSMutableArray<TLNotification *> *)listNotificationsWithFilter:(nonnull TLFilter *)filter maxDescriptors:(int)maxDescriptors;
 

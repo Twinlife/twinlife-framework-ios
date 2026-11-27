@@ -22,10 +22,8 @@
 #import "TLConversationProtocol.h"
 #import "TLConversationImpl.h"
 #import "TLGroupConversationImpl.h"
-#import "TLTwinlifeImpl.h"
 #import "TLTwincodeInboundService.h"
 #import "TLCryptoServiceImpl.h"
-#import "TLGroupInviteOperation.h"
 #import "TLGroupJoinOperation.h"
 #import "TLGroupLeaveOperation.h"
 #import "TLGroupUpdateOperation.h"
@@ -143,7 +141,10 @@ static const int ddLogLevel = DDLogLevelWarning;
     }
 
     group = [self.serviceProvider createGroupConversationWithSubject:subject isOwner:owner permissions:permissions joinPermissions:joinPermissions];
-    
+    if (!group) {
+        return nil;
+    }
+
     // Notify upper layers about the new group conversation.
     for (id delegate in self.conversationService.delegates) {
         if ([delegate respondsToSelector:@selector(onGetOrCreateConversationWithRequestId:conversation:)]) {
@@ -276,11 +277,16 @@ static const int ddLogLevel = DDLogLevelWarning;
         if (![invitation.groupTwincodeId isEqual:peerTwincodeOutbound.uuid]) {
             return TLBaseServiceErrorCodeBadRequest;
         }
-        invitation.status = TLInvitationDescriptorStatusTypeAccepted;
-        
+
         // Create the local group conversation.
         int64_t permissions = [TLGroupProtocol getJoinPermissions:peerTwincodeOutbound];
-        groupConversation = [self createGroupConversationWithSubject:group owner:false permissions:permissions joinPermissions:permissions];
+        id newGroup = [self createGroupConversationWithSubject:group owner:NO permissions:permissions joinPermissions:permissions];
+        if (!newGroup || ![newGroup isKindOfClass:[TLGroupConversationImpl class]]) {
+            return TLBaseServiceErrorCodeBadRequest;
+        }
+        groupConversation = (TLGroupConversationImpl *)newGroup;
+
+        invitation.status = TLInvitationDescriptorStatusTypeAccepted;
         invitation.memberTwincodeId = twincodeOutbound.uuid;
 
         // Update the invitation descriptor.
@@ -346,6 +352,9 @@ static const int ddLogLevel = DDLogLevelWarning;
                 });
             }
         }
+    }
+    if (result == TLGroupConversationAddMemberStatusTypeError) {
+        return TLBaseServiceErrorCodeBadRequest;
     }
     return TLBaseServiceErrorCodeSuccess;
 }
@@ -453,7 +462,8 @@ static const int ddLogLevel = DDLogLevelWarning;
     return TLBaseServiceErrorCodeSuccess;
 }
 
-- (TLBaseServiceErrorCode)setPermissionsWithSubject:(nullable id<TLRepositoryObject>)group memberTwincodeId:(NSUUID *)memberTwincodeId permissions:(int64_t)permissions {
+- (TLBaseServiceErrorCode)setPermissionsWithSubject:(nullable id<TLRepositoryObject>)group memberTwincodeId:(nullable NSUUID *)memberTwincodeId permissions:(int64_t)permissions {
+    DDLogVerbose(@"%@ setPermissionsWithSubject: %@ memberTwincodeId: %@ permissions: %lld", LOG_TAG, group, memberTwincodeId, permissions);
 
     TLTwincodeOutbound *groupTwincode = group.peerTwincodeOutbound;
     if (!groupTwincode) {
@@ -492,28 +502,24 @@ static const int ddLogLevel = DDLogLevelWarning;
     NSMutableArray<TLConversationImpl *> *conversations = [TLConversationService getConversations:groupConversation sendTo:nil];
 
     // Send the update permission to each peer.
-    if (conversations && conversations.count > 0) {
-        NSMapTable<TLConversationImpl *, NSObject *> *pendingOperations = [[NSMapTable alloc] init];
-        for (TLConversationImpl *conversationImpl in conversations) {
-            [conversationImpl touch];
-            if (memberTwincodeId) {
-                TLGroupUpdateOperation *groupOperation = [[TLGroupUpdateOperation alloc] initWithConversation:conversationImpl groupTwincodeId:groupTwincode.uuid memberTwincodeId:memberTwincodeId permissions:permissions];
+    for (TLConversationImpl *conversationImpl in conversations) {
+        [conversationImpl touch];
+        if (memberTwincodeId) {
+            TLGroupUpdateOperation *groupOperation = [[TLGroupUpdateOperation alloc] initWithConversation:conversationImpl groupTwincodeId:groupTwincode.uuid memberTwincodeId:memberTwincodeId permissions:permissions];
+            [self.serviceProvider storeOperation:groupOperation];
+            [self.scheduler addOperation:groupOperation conversation:conversationImpl delay:0.0];
+        } else {
+            // Change this member's permissions and save it.
+            conversationImpl.permissions = permissions;
+            [self.serviceProvider updateConversation:conversationImpl];
 
-                [pendingOperations setObject:groupOperation forKey:conversationImpl];
-            } else {
-                // Change this member's permissions and save it.
-                conversationImpl.permissions = permissions;
-                [self.serviceProvider updateConversation:conversationImpl];
-
-                // Propagate this member's permission to every members.
-                for (TLConversationImpl *peer in conversations) {
-                    TLGroupUpdateOperation *groupOperation = [[TLGroupUpdateOperation alloc] initWithConversation:conversationImpl groupTwincodeId:groupTwincode.uuid memberTwincodeId:peer.peerTwincodeOutboundId permissions:permissions];
-
-                    [pendingOperations setObject:groupOperation forKey:conversationImpl];
-                }
+            // Propagate this member's permission to every members.
+            for (TLConversationImpl *peer in conversations) {
+                TLGroupUpdateOperation *groupOperation = [[TLGroupUpdateOperation alloc] initWithConversation:conversationImpl groupTwincodeId:groupTwincode.uuid memberTwincodeId:peer.peerTwincodeOutboundId permissions:permissions];
+                [self.serviceProvider storeOperation:groupOperation];
+                [self.scheduler addOperation:groupOperation conversation:conversationImpl delay:0.0];
             }
         }
-        [self.conversationService addOperationsWithMap:pendingOperations];
     }
 
     return TLBaseServiceErrorCodeSuccess;
@@ -583,15 +589,14 @@ static const int ddLogLevel = DDLogLevelWarning;
     NSUUID *memberTwincodeId = groupOperation.memberTwincodeId;
     NSString *signature = groupOperation.signature;
     NSUUID *signedOffTwincodeId = groupOperation.signedOffTwincodeId;
-    if (![twincodeOutbound.uuid isEqual:memberTwincodeId] || !signedOffTwincodeId || !signature) {
+    if (![twincodeOutbound.uuid isEqual:memberTwincodeId] || !groupTwincodeId || !signedOffTwincodeId || !signature) {
         return TLBaseServiceErrorCodeExpired;
     }
 
-    NSMutableArray<TLAttributeNameValue *> *attributes = [[NSMutableArray alloc] initWithCapacity:3];
+    NSMutableArray<TLAttributeNameValue *> *attributes = [[NSMutableArray alloc] initWithCapacity:4];
     [attributes addObject:[[TLAttributeNameUUIDValue alloc] initWithName:PARAM_GROUP_TWINCODE_ID uuidValue:groupTwincodeId]];
-    [attributes addObject:[[TLAttributeNameUUIDValue alloc] initWithName:PARAM_MEMBER_TWINCODE_ID uuidValue:memberTwincodeId]];
-    [attributes addObject:[[TLAttributeNameLongValue alloc] initWithName:PARAM_PERMISSIONS longValue:groupOperation.permissions]];
     [attributes addObject:[[TLAttributeNameUUIDValue alloc] initWithName:PARAM_SIGNED_OFF_TWINCODE_ID uuidValue:signedOffTwincodeId]];
+    [attributes addObject:[[TLAttributeNameLongValue alloc] initWithName:PARAM_PERMISSIONS longValue:groupOperation.permissions]];
     [attributes addObject:[[TLAttributeNameStringValue alloc] initWithName:PARAM_SIGNATURE stringValue:signature]];
 
     [groupOperation updateWithRequestId:[TLTwinlife newRequestId]];
@@ -606,7 +611,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
         // It could happen that the member we want to inform about our join has finally left the group and is invalid.
         // We must remove it.
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound || errorCode == TLBaseServiceErrorCodeExpired) {
             TLGroupConversationImpl *groupConversation = [self.serviceProvider findGroupWithTwincodeId:groupTwincodeId];
             if (groupConversation) {
                 [self delMember:groupConversation memberTwincodeId:peerTwincodeOutbound.uuid];
@@ -652,6 +657,10 @@ static const int ddLogLevel = DDLogLevelWarning;
     
     NSUUID *groupTwincodeId = groupOperation.groupTwincodeId;
     NSUUID *memberTwincodeId = groupOperation.memberTwincodeId;
+    if (!groupTwincodeId || !memberTwincodeId) {
+        return TLBaseServiceErrorCodeExpired;
+    }
+
     NSMutableArray<TLAttributeNameValue *> *attributes = [[NSMutableArray alloc] initWithCapacity:2];
     [attributes addObject:[[TLAttributeNameUUIDValue alloc] initWithName:PARAM_GROUP_TWINCODE_ID uuidValue:groupTwincodeId]];
     [attributes addObject:[[TLAttributeNameUUIDValue alloc] initWithName:PARAM_MEMBER_TWINCODE_ID uuidValue:memberTwincodeId]];
@@ -678,6 +687,9 @@ static const int ddLogLevel = DDLogLevelWarning;
     NSUUID *groupTwincodeId = groupOperation.groupTwincodeId;
     NSUUID *memberTwincodeId = groupOperation.memberTwincodeId;
     NSString *publicKey = groupOperation.publicKey;
+    if (!groupTwincodeId || !memberTwincodeId) {
+        return TLBaseServiceErrorCodeExpired;
+    }
 
     TLGroupConversationImpl *groupConversation = [self.serviceProvider findGroupWithTwincodeId:groupTwincodeId];
     if (!groupConversation) {
@@ -744,7 +756,9 @@ static const int ddLogLevel = DDLogLevelWarning;
 
         [memberInfo addObject:[[TLAttributeNameUUIDValue alloc] initWithName:PARAM_MEMBER_TWINCODE_ID uuidValue:member.memberTwincodeId]];
         [memberInfo addObject:[[TLAttributeNameLongValue alloc] initWithName:PARAM_PERMISSIONS longValue:member.permissions]];
-        [memberInfo addObject:[[TLAttributeNameStringValue alloc] initWithName:PARAM_PUBLIC_KEY stringValue:member.publicKey]];
+        if (member.publicKey) {
+            [memberInfo addObject:[[TLAttributeNameStringValue alloc] initWithName:PARAM_PUBLIC_KEY stringValue:member.publicKey]];
+        }
 
         [attributes addObject:[[TLAttributeNameListValue alloc] initWithName:PARAM_MEMBERS listValue:memberInfo]];
     }
@@ -758,7 +772,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
         // It could happen that the member that invoked the join has invalidated its twincode (leave group or uninstall).
         // We must remove it.
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound || errorCode == TLBaseServiceErrorCodeExpired) {
             [self delMember:groupConversation memberTwincodeId:memberTwincode.uuid];
         } else {
             // Secrets and keys are known, we can set the FLAG_ENCRYPT on memberTwincode.
@@ -945,32 +959,32 @@ static const int ddLogLevel = DDLogLevelWarning;
         invitationDescriptor.memberTwincodeId = groupConversation.twincodeOutboundId;
         invitationDescriptor.status = TLInvitationDescriptorStatusTypeAccepted;
         [self.serviceProvider updateWithDescriptor:invitationDescriptor];
-        
+
+        conversationImpl.isActive = YES;
+
         // Send the join request immediately.
         TLGroupJoinOperation *groupOperation = [[TLGroupJoinOperation alloc] initWithConversation:conversationImpl type:TLConversationServiceOperationTypeJoinGroup invitationDescriptor:invitationDescriptor];
         
         [self.serviceProvider storeOperation:groupOperation];
         [self.scheduler addOperation:groupOperation conversation:conversationImpl delay:0.0];
-    }
-    
-    if (result == TLConversationServiceProviderResultStored) {
-        
+
+    } else if (result == TLConversationServiceProviderResultStored) {
         conversationImpl.isActive = YES;
-        
-        if (!groupConversation) {
-            // If the invitation was inserted, propagate it to upper layers through the onInviteGroupRequest callback.
-            // Otherwise, we already know the invitation and we only need to acknowledge the sender.
-            for (id delegate in self.conversationService.delegates) {
-                if ([delegate respondsToSelector:@selector(onInviteGroupRequestWithRequestId:conversation:invitation:)]) {
-                    id<TLConversationServiceDelegate> lDelegate = delegate;
-                    dispatch_async([self.twinlife twinlifeQueue], ^{
-                        [lDelegate onInviteGroupRequestWithRequestId:[TLBaseService DEFAULT_REQUEST_ID] conversation:conversationImpl invitation:invitationDescriptor];
-                    });
-                }
+
+        // If the invitation was inserted, propagate it to upper layers through the onInviteGroupRequest callback.
+        // Otherwise, we already know the invitation and we only need to acknowledge the sender.
+        for (id delegate in self.conversationService.delegates) {
+            if ([delegate respondsToSelector:@selector(onInviteGroupRequestWithRequestId:conversation:invitation:)]) {
+                id<TLConversationServiceDelegate> lDelegate = delegate;
+                dispatch_async([self.twinlife twinlifeQueue], ^{
+                    [lDelegate onInviteGroupRequestWithRequestId:[TLBaseService DEFAULT_REQUEST_ID] conversation:conversationImpl invitation:invitationDescriptor];
+                });
             }
         }
-        
-        // Make the invitation visible in the conversation view (even if it was accepted).
+    }
+
+    // Make the invitation visible in the conversation view (even if it was accepted).
+    if (result == TLConversationServiceProviderResultStored) {
         for (id delegate in self.conversationService.delegates) {
             if ([delegate respondsToSelector:@selector(onPopDescriptorWithRequestId:conversation:descriptor:)]) {
                 id<TLConversationServiceDelegate> lDelegate = delegate;
@@ -1043,14 +1057,15 @@ static const int ddLogLevel = DDLogLevelWarning;
         TLTwincodeOutbound *signingTwincode = groupTwincode && [groupTwincode isOwner] ? groupTwincode : [groupConversation.subject twincodeOutbound];
 
         if (rosterId && signingTwincode && publicKey) {
-            __weak TLGroupConversationManager *groupConversationManager = self;
-            [self.secureRosterService addMemberWithRosterId:rosterId signingMember:signingTwincode newMemberTwincodeId:memberTwincode.uuid newMemberPermission:memberPermissions newMemberPublicKey:[[TLPublicKeyData alloc] initWithString:publicKey] complete:^(TLBaseServiceErrorCode errorCode) {
-                if (errorCode == TLBaseServiceErrorCodeTwinlifeOffline) {
+            // The completion block is released by the secure roster service once the operation terminates.
+            TLSecureRosterService *secureRosterService = self.secureRosterService;
+            [secureRosterService addMemberWithRosterId:rosterId signingMember:signingTwincode newMemberTwincodeId:memberTwincode.uuid newMemberPermission:memberPermissions newMemberPublicKey:[[TLPublicKeyData alloc] initWithString:publicKey] complete:^(TLBaseServiceErrorCode errorCode) {
+                if (errorCode != TLBaseServiceErrorCodeSuccess) {
                     block(errorCode, nil);
                     return;
                 }
 
-                TLGroupJoinResult *joinResult = [groupConversationManager processFinishJoinGroupWithConversation:conversation groupTwincodeId:groupTwincodeId groupConversation:groupConversation memberTwincode:memberTwincode invitation:invitationDescriptor newStatus:newStatus invitationChanged:invitationChanged publicKey:publicKey];
+                TLGroupJoinResult *joinResult = [self processFinishJoinGroupWithConversation:conversation groupTwincodeId:groupTwincodeId groupConversation:groupConversation memberTwincode:memberTwincode invitation:invitationDescriptor newStatus:newStatus invitationChanged:invitationChanged publicKey:publicKey];
                 block(TLBaseServiceErrorCodeSuccess, joinResult);
             }];
             return;
@@ -1062,7 +1077,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (nullable TLGroupJoinResult *)processJoinGroupLegacyWithConversation:(nonnull TLConversationImpl *)conversation groupTwincodeId:(nonnull NSUUID *)groupTwincodeId memberTwincode:(nonnull TLTwincodeOutbound *)memberTwincode descriptorId:(nonnull TLDescriptorId *)descriptorId {
-    DDLogVerbose(@"%@ processJoinGroupWithConversation: %@ groupTwincodeId: %@ memberTwincode: %@ descriptorId: %@", LOG_TAG, conversation, groupTwincodeId, memberTwincode, descriptorId);
+    DDLogVerbose(@"%@ processJoinGroupLegacyWithConversation: %@ groupTwincodeId: %@ memberTwincode: %@ descriptorId: %@", LOG_TAG, conversation, groupTwincodeId, memberTwincode, descriptorId);
     
     // Find the group.
     TLGroupConversationImpl *groupConversation = [self.serviceProvider findGroupWithTwincodeId:groupTwincodeId];
@@ -1093,61 +1108,11 @@ static const int ddLogLevel = DDLogLevelWarning;
     } else {
         newStatus = TLInvitationDescriptorStatusTypeWithdrawn;
     }
-    
-    // If the invitation is accepted, add the member in the group.
-    int64_t memberPermissions = groupConversation.joinPermissions;
-    TLGroupConversationAddMemberStatusType result;
-    NSMutableArray<TLOnJoinGroupMemberInfo*> *members = nil;
-    if (newStatus == TLInvitationDescriptorStatusTypeAccepted) {
-        
-        // If we have an invitation, keep the contactId of the conversation to which the invitation was sent.
-        NSUUID *invitedContactId = conversation.contactId;
-        members = [[NSMutableArray alloc] init];
-        result = [self addMember:groupConversation memberTwincode:memberTwincode permissions:memberPermissions invitedContactId:invitedContactId returnMembers:members propagate:YES useSecureRoster:NO signedOffTwincodeId:nil signature:nil];
-        if (result != TLGroupConversationAddMemberStatusTypeError) {
-            newStatus = TLInvitationDescriptorStatusTypeJoined;
-        } else {
-            memberPermissions = 0;
-            newStatus = TLInvitationDescriptorStatusTypeWithdrawn;
-            invitationChanged = true;
-        }
-    } else {
-        memberPermissions = 0;
-        result = TLGroupConversationAddMemberStatusTypeNoChange;
-    }
-    
-    if (invitationChanged) {
-        invitationDescriptor.status = newStatus;
-        [self.serviceProvider updateWithDescriptor:invitationDescriptor];
-        
-        // Notify upper layers that the invitation was changed.
-        for (id delegate in self.conversationService.delegates) {
-            if ([delegate respondsToSelector:@selector(onUpdateDescriptorWithRequestId:conversation:descriptor:updateType:)]) {
-                id<TLConversationServiceDelegate> lDelegate = delegate;
-                dispatch_async([self.twinlife twinlifeQueue], ^{
-                    [lDelegate onUpdateDescriptorWithRequestId:[TLBaseService DEFAULT_REQUEST_ID] conversation:conversation descriptor:invitationDescriptor updateType:TLConversationServiceUpdateTypeTimestamps];
-                });
-            }
-        }
-    }
-    
-    // The group is known and a new member joined the group, notify the upper layers.
-    if (result == TLGroupConversationAddMemberStatusTypeNewMember) {
-        for (id delegate in self.conversationService.delegates) {
-            if ([delegate respondsToSelector:@selector(onJoinGroupRequestWithRequestId:group:invitation:memberId:)]) {
-                id<TLConversationServiceDelegate> lDelegate = delegate;
-                dispatch_async([self.twinlife twinlifeQueue], ^{
-                    [lDelegate onJoinGroupRequestWithRequestId:[TLBaseService DEFAULT_REQUEST_ID] group:groupConversation invitation:invitationDescriptor memberId:memberTwincode.uuid];
-                });
-            }
-        }
-    }
 
-    NSString *signature = [self signMemberWithTwincode:groupConversation.subject.twincodeOutbound groupTwincodeId:groupTwincodeId memberTwincodeId:memberTwincode.uuid publicKey:nil permissions:memberPermissions];
-    return [[TLGroupJoinResult alloc] initWithStatus:newStatus inviterMemberTwincode:groupConversation.subject.twincodeOutbound inviterMemberPermissions:groupConversation.permissions memberPermissions:memberPermissions members:members signature:signature];
+    return [self processFinishJoinGroupWithConversation:conversation groupTwincodeId:groupTwincodeId groupConversation:groupConversation memberTwincode:memberTwincode invitation:invitationDescriptor newStatus:newStatus invitationChanged:invitationChanged publicKey:nil];
 }
 
-- (nonnull TLGroupJoinResult *)processFinishJoinGroupWithConversation:(nonnull TLConversationImpl *)conversation groupTwincodeId:(nonnull NSUUID *)groupTwincodeId groupConversation:(nonnull TLGroupConversationImpl *)groupConversation memberTwincode:(nonnull TLTwincodeOutbound *)memberTwincode invitation:(nonnull TLInvitationDescriptor *)invitation newStatus:(TLInvitationDescriptorStatusType)newStatus invitationChanged:(BOOL)invitationChanged publicKey:(nonnull NSString *)publicKey {
+- (nonnull TLGroupJoinResult *)processFinishJoinGroupWithConversation:(nonnull TLConversationImpl *)conversation groupTwincodeId:(nonnull NSUUID *)groupTwincodeId groupConversation:(nonnull TLGroupConversationImpl *)groupConversation memberTwincode:(nonnull TLTwincodeOutbound *)memberTwincode invitation:(nonnull TLInvitationDescriptor *)invitation newStatus:(TLInvitationDescriptorStatusType)newStatus invitationChanged:(BOOL)invitationChanged publicKey:(nullable NSString *)publicKey {
     DDLogVerbose(@"%@ processFinishJoinGroupWithConversation: %@ groupTwincodeId: %@ memberTwincode: %@ invitation: %@ publicKey: %@", LOG_TAG, conversation, groupTwincodeId, memberTwincode, invitation, publicKey);
 
     // If the invitation is accepted, add the member in the group.
@@ -1212,7 +1177,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         return nil;
     }
 
-    NSMutableArray<TLOnJoinGroupMemberInfo*> *members = nil;
+    NSMutableArray<TLOnJoinGroupMemberInfo*> *members = [[NSMutableArray alloc] init];
     TLGroupConversationAddMemberStatusType result = [self addMember:groupConversation memberTwincode:memberTwincode permissions:memberPermissions invitedContactId:nil returnMembers:members propagate:NO useSecureRoster:NO signedOffTwincodeId:nil signature:nil];
     if (result == TLGroupConversationAddMemberStatusTypeError) {
         return nil;
@@ -1246,8 +1211,8 @@ static const int ddLogLevel = DDLogLevelWarning;
         return;
     }
 
-    invitationDescriptor.status = TLInvitationDescriptorStatusTypeWithdrawn;
     invitationDescriptor.readTimestamp = [[NSDate date] timeIntervalSince1970] * 1000;
+    invitationDescriptor.status = TLInvitationDescriptorStatusTypeRefused;
     [self.serviceProvider updateWithDescriptor:invitationDescriptor];
         
     // Notify upper layers that the invitation was changed.
@@ -1294,7 +1259,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (void)processOnJoinGroupWithConversation:(nonnull TLConversationImpl *)conversation groupTwincodeId:(nonnull NSUUID *)groupTwincodeId invitationDescriptor:(nullable TLInvitationDescriptor *)invitationDescriptor inviterTwincode:(nullable TLTwincodeOutbound *)inviterTwincode inviterPermissions:(int64_t)inviterPermissions members:(nullable NSArray<TLOnJoinGroupMemberInfo *> *)members permissions:(int64_t)permissions signature:(nullable NSString *)signature {
-    DDLogVerbose(@"%@ processOnJoinGroupWithGroupTwincodeId: %@ invitationDescriptor: %@ signature: %@", LOG_TAG, groupTwincodeId, invitationDescriptor, signature);
+    DDLogVerbose(@"%@ processOnJoinGroupWithConversation: %@ groupTwincodeId: %@ invitationDescriptor: %@ signature: %@", LOG_TAG, conversation, groupTwincodeId, invitationDescriptor, signature);
 
     TLGroupConversationImpl *groupConversation = [self.serviceProvider findGroupWithTwincodeId:groupTwincodeId];
     if (groupConversation == nil) {
@@ -1303,7 +1268,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
     TLGroupConversationStateType currentState = groupConversation.state;
     TLTwincodeOutbound *memberTwincode = groupConversation.subject.twincodeOutbound;
-    if (currentState == TLGroupConversationStateLeaving && memberTwincode) {
+    if (currentState == TLGroupConversationStateLeaving || !memberTwincode) {
         return;
     }
 
@@ -1331,17 +1296,21 @@ static const int ddLogLevel = DDLogLevelWarning;
     if (members) {
         NSUUID *signedOffTwincodeId = inviterTwincode ? inviterTwincode.uuid : nil;
         for (TLOnJoinGroupMemberInfo *member in members) {
+            // Add only the members we don't know yet.
+            if (!member.memberTwincodeId || [groupConversation getMemberWithTwincodeId:member.memberTwincodeId]) {
+                continue;
+            }
             TLGroupJoinOperation *groupOperation = [[TLGroupJoinOperation alloc] initWithConversation:conversation type:TLConversationServiceOperationTypeInvokeAddMember groupTwincodeId:groupTwincodeId memberTwincodeId:member.memberTwincodeId permissions:member.permissions publicKey:member.publicKey signedOffTwincodeId:signedOffTwincodeId signature:signature];
 
             [self.serviceProvider storeOperation:groupOperation];
             [self.scheduler addOperation:groupOperation conversation:conversation delay:0.0];
         }
     }
-                        
+
     if (joinStatus) {
         if (invitationDescriptor) {
             invitationDescriptor.status = TLInvitationDescriptorStatusTypeJoined;
-            [self.serviceProvider updateDescriptorTimestamps:invitationDescriptor];
+            [self.serviceProvider updateWithDescriptor:invitationDescriptor];
         }
 
         // With an invitation, notify upper layers that the join operation is finished.
@@ -1443,7 +1412,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 #pragma mark - internal operations
 
 /// Verify the member signature before adding it to the group.
-- (TLBaseServiceErrorCode)verifySignatureWithTwincode:(nullable TLTwincodeOutbound *)twincodeOutbound groupTwincodeId:(nonnull NSUUID *)groupTwincodeId memberTwincodeId:(nonnull NSUUID *)memberTwincodeId publicKey:(nonnull NSString *)publicKey permissions:(int64_t)permissions signature:(nonnull NSString *)signature {
+- (TLBaseServiceErrorCode)verifySignatureWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound groupTwincodeId:(nonnull NSUUID *)groupTwincodeId memberTwincodeId:(nonnull NSUUID *)memberTwincodeId publicKey:(nonnull NSString *)publicKey permissions:(int64_t)permissions signature:(nonnull NSString *)signature {
     DDLogVerbose(@"%@ verifySignatureWithTwincode: %@ groupTwincodeId: %@ memberTwincodeId: %@ publicKey: %@ permissions: %lld signature: %@", LOG_TAG, twincodeOutbound, groupTwincodeId, memberTwincodeId, publicKey, permissions, signature);
     
     NSMutableData *data = [[NSMutableData alloc] initWithCapacity:SERIALIZER_BUFFER_DEFAULT_SIZE];
@@ -1472,12 +1441,12 @@ static const int ddLogLevel = DDLogLevelWarning;
     [binaryEncoder writeUUID:memberTwincodeId];
     [binaryEncoder writeString:publicKey];
     [binaryEncoder writeLong:permissions];
-    DDLogError(@"%@ sign: %@ groupTwincodeId: %@ memberTwincodeId: %@ publicKey: %@ permissions: %lld", LOG_TAG, twincodeOutbound, groupTwincodeId, memberTwincodeId, publicKey, permissions);
 
     return [self.cryptoService signContentWithTwincode:twincodeOutbound content:data];
 }
 
 - (TLGroupConversationAddMemberStatusType)addMember:(nonnull TLGroupConversationImpl *)groupConversation memberTwincode:(nonnull TLTwincodeOutbound *)memberTwincode permissions:(int64_t)permissions invitedContactId:(nullable NSUUID *)invitedContactId returnMembers:(nullable NSMutableArray<TLOnJoinGroupMemberInfo*> *)returnMembers propagate:(BOOL)propagate useSecureRoster:(BOOL)useSecureRoster signedOffTwincodeId:(nullable NSUUID *)signedOffTwincodeId signature:(nullable NSString *)signature {
+    DDLogVerbose(@"%@ addMember: %@ memberTwincode: %@ permissions: %lld invitedContactId: %@ propagate: %d useSecureRoster: %d", LOG_TAG, groupConversation, memberTwincode, permissions, invitedContactId, propagate, useSecureRoster);
 
     TLTwincodeOutbound *twincodeOutbound = groupConversation.subject.twincodeOutbound;
     if (groupConversation.state == TLGroupConversationStateLeaving || !twincodeOutbound) {
@@ -1544,16 +1513,18 @@ static const int ddLogLevel = DDLogLevelWarning;
     return result;
 }
 
-- (BOOL)delMember:(nonnull TLGroupConversationImpl *)groupConversation memberTwincodeId:(NSUUID *)memberTwincodeId {
-    
+- (BOOL)delMember:(nonnull TLGroupConversationImpl *)groupConversation memberTwincodeId:(nonnull NSUUID *)memberTwincodeId {
+    DDLogVerbose(@"%@ delMember: %@ memberTwincodeId: %@", LOG_TAG, groupConversation, memberTwincodeId);
+
     TLGroupMemberConversationImpl *member = [groupConversation delMemberWithTwincodeId:memberTwincodeId];
     if (!member) {
-        return false;
+        // This member is already removed.
+        return NO;
     }
 
     // Delete the conversation associated with the member that is removed.
     [self.conversationService deleteConversation:member];
-    return true;
+    return YES;
 }
 
 - (void)deleteGroupConversation:(TLGroupConversationImpl *)groupConversation {

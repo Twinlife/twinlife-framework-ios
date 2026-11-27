@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024-2025 twinlife SA.
+ *  Copyright (c) 2024-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -77,7 +77,8 @@ typedef enum {
 
 - (TLBaseServiceErrorCode)leaveGroupWithRequestId:(int64_t)requestId group:(nullable id<TLRepositoryObject>)group memberTwincodeId:(nonnull NSUUID*)memberTwincodeId;
 
-- (TLBaseServiceErrorCode)setPermissionsWithSubject:(nullable id<TLRepositoryObject>)group memberTwincodeId:(nonnull NSUUID *)memberTwincodeId permissions:(int64_t)permissions;
+/// Change the permissions of a member or, when memberTwincodeId is nil, the join permissions of the group.
+- (TLBaseServiceErrorCode)setPermissionsWithSubject:(nullable id<TLRepositoryObject>)group memberTwincodeId:(nullable NSUUID *)memberTwincodeId permissions:(int64_t)permissions;
 
 /// Update the group according to a new list of members provided by the secure roster service.
 /// From this list we have to:

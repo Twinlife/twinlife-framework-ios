@@ -78,6 +78,8 @@
 
 - (void)filterOwner:(nullable id<TLRepositoryObject>)owner field:(nonnull NSString *)field;
 
+- (void)filterTwincode:(nullable TLTwincodeOutbound *)twincodeOutbound field:(nonnull NSString *)field;
+
 - (void)filterName:(nullable NSString *)name field:(nonnull NSString *)field;
 
 - (void)filterUUID:(nullable NSUUID *)uuid field:(nonnull NSString *)field;
@@ -199,11 +201,8 @@
 - (BOOL)hasTableWithName:(nonnull NSString *)name;
 
 /// Delete the object from its associated database table and remove it from the cache.
+/// A database error raises a TLDatabaseErrorException (or TLDatabaseFullException) handled by inTransaction:.
 - (void)deleteWithObject:(nonnull id<TLDatabaseObject>)object;
-
-/// Delete from the database table the object with the given uuid.
-/// The object is also removed from the cache if it was present.
-- (void)deleteWithId:(nonnull NSUUID*)objectId table:(TLDatabaseTable)table;
 
 /// Delete a list of records from the database table.
 - (void)deleteWithList:(nonnull NSArray<NSNumber *> *)list table:(TLDatabaseTable)table;
@@ -275,6 +274,26 @@
 @end
 
 //
+// Protocol: TLDatabaseServiceObserver
+//
+
+/// The observer used by a database service provider to report to the object that owns it (in most cases
+/// the service).  The provider must not access the service through another path.
+@protocol TLDatabaseServiceObserver <NSObject>
+
+- (TLBaseServiceErrorCode)onDatabaseErrorWithError:(nonnull NSError *)error line:(int)line;
+
+- (TLBaseServiceErrorCode)onDatabaseErrorWithCode:(TLBaseServiceErrorCode)errorCode;
+
+/// Report a failed assertion with a list of assertion values.
+- (void)assertionWithAssertPoint:(nonnull TLAssertPoint *)assertPoint, ... NS_REQUIRES_NIL_TERMINATION;
+
+/// Report an unexpected exception associated with an assertion point and a list of values.
+- (void)exceptionWithAssertPoint:(nonnull TLAssertPoint *)assertPoint exception:(nonnull NSException *)exception, ... NS_REQUIRES_NIL_TERMINATION;
+
+@end
+
+//
 // Interface: TLDatabaseService
 //
 
@@ -302,6 +321,10 @@
 
 /// Open the database.
 - (void)onOpenWithDatabaseQueue:(nonnull FMDatabaseQueue *)databaseQueue;
+
+/// Open a database snapshot which is only used to read the database content.  The database is not
+/// configured (the journal mode is not changed) so that no journal file is created for the snapshot.
+- (void)onOpenSnapshotWithDatabaseQueue:(nonnull FMDatabaseQueue *)databaseQueue;
 
 /// Database is closed.
 - (void)onCloseDatabase;

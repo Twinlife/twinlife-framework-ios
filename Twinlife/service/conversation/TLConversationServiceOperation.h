@@ -31,6 +31,7 @@ typedef enum {
     TLConversationServiceOperationTypeAnswerContactShare,
     TLConversationServiceOperationTypeUpdateAnnotations,
     TLConversationServiceOperationTypeUpdateObject,
+    TLConversationServiceOperationTypePluginOperation,
 
     // Operations that don't need the P2P connection to be opened.
     TLConversationServiceOperationTypeInvokeJoinGroup,
@@ -38,6 +39,14 @@ typedef enum {
     TLConversationServiceOperationTypeInvokeAddMember,
     TLConversationServiceOperationTypeInvokeRosterRemove
 } TLConversationServiceOperationType;
+
+/// Rank of the operations: the invoke operations are executed first, then the synchronize, the messages and the files.
+typedef enum {
+    TLConversationServiceOperationRankInvoke,
+    TLConversationServiceOperationRankSynchronize,
+    TLConversationServiceOperationRankMessages,
+    TLConversationServiceOperationRankFiles
+} TLConversationServiceOperationRank;
 
 static const int64_t OPERATION_NO_REQUEST_ID = -1L;
 
@@ -72,6 +81,12 @@ static const int64_t OPERATION_NO_REQUEST_ID = -1L;
 
 - (nonnull instancetype)initWithId:(int64_t)id type:(TLConversationServiceOperationType)type  conversationId:(nonnull TLDatabaseIdentifier *)conversationId creationDate:(int64_t)creationDate descriptorId:(int64_t)descriptorId;
 
+/// Get the rank of the operation: the operations of a conversation are ordered on their rank and then on their id.
+- (TLConversationServiceOperationRank)getRank;
+
+/// Get the operation code that identifies the type of operation within the database.
+- (int)operationCode;
+
 - (NSComparisonResult)compareWithOperation:(nonnull TLConversationServiceOperation *)operation;
 
 - (void)updateWithRequestId:(int64_t)requestId;
@@ -92,5 +107,9 @@ static const int64_t OPERATION_NO_REQUEST_ID = -1L;
 
 /// Execute the operation with its conversation instance: it may not be connected to the peer (only usable for twincode invocations).
 - (TLBaseServiceErrorCode)executeInvokeWithConversation:(nonnull TLConversationImpl *)conversationImpl conversationService:(nonnull TLConversationService *)conversationService;
+
+/// The operation expired, check if the descriptor must be updated.
+/// Returns YES if the descriptor must have its sent date marked with a failure.
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor;
 
 @end

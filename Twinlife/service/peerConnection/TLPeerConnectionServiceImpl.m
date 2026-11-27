@@ -40,7 +40,6 @@
 #import "TLPeerConnection.h"
 #import "TLJobService.h"
 #import "TLSdp.h"
-#import "TLProxyDescriptor.h"
 #import "TLSessionUpdateIQ.h"
 #import "TLTransportInfoIQ.h"
 
@@ -143,30 +142,30 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
 
 @implementation TLOffer
 
-- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video videoBell:(BOOL)videoBell data:(BOOL)data {
+- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video data:(BOOL)data {
     
     self = [super init];
     if (self) {
         _audio = audio;
         _video = video;
-        _videoBell = videoBell;
         _data = data;
         _group = false;
         _transfer = false;
+        _transferTakeCall = false;
     }
     return self;
 }
 
-- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video videoBell:(BOOL)videoBell data:(BOOL)data group:(BOOL)group transfer:(BOOL)transfer version:(nonnull TLVersion *)version {
+- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video data:(BOOL)data group:(BOOL)group transfer:(BOOL)transfer transferTakeCall:(BOOL)transferTakeCall version:(nonnull TLVersion *)version {
     
     self = [super init];
     if (self) {
         _audio = audio;
         _video = video;
-        _videoBell = videoBell;
         _data = data;
         _group = group;
         _transfer = transfer;
+        _transferTakeCall = transferTakeCall;
         _version = version;
     }
     return self;
@@ -401,6 +400,9 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
         case TLBaseServiceErrorCodeDecryptError:
             return TLPeerConnectionServiceTerminateReasonDecryptError;
             
+        case TLBaseServiceErrorCodeItemNotFound:
+            return TLPeerConnectionServiceTerminateReasonGone;
+
         default:
             return TLPeerConnectionServiceTerminateReasonUnknown;
     }
@@ -478,7 +480,6 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
     peerConnectionServiceConfiguration.serviceOn = serviceConfiguration.isServiceOn;
     peerConnectionServiceConfiguration.enableAudioVideo = serviceConfiguration.enableAudioVideo;
     peerConnectionServiceConfiguration.acceptIncomingCalls = serviceConfiguration.acceptIncomingCalls;
-    peerConnectionServiceConfiguration.turnServers = [[NSMutableArray alloc] initWithCapacity:1];
     self.configured = YES;
     self.serviceConfiguration = peerConnectionServiceConfiguration;
     self.serviceOn = peerConnectionServiceConfiguration.isServiceOn;
@@ -522,7 +523,7 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
     }
 }
 
-- (void)onUpdateConfigurationWithConfiguration:(TLBaseServiceImplConfiguration *)configuration {
+- (void)onUpdateConfigurationWithConfiguration:(TLConfiguration *)configuration {
     DDLogVerbose(@"%@ onUpdateConfigurationWithConfiguration: %@", LOG_TAG, configuration);
     
     self.turnServers = configuration.turnServers;
@@ -679,6 +680,16 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
         return;
     }
     
+    // Defensive: an outgoing P2P connection (we are the initiator) or a P2P connection already created must never
+    // be created as an incoming P2P connection: it has a valid clear or encrypted SDP state and re-creating it would
+    // either terminate it with NOT_ENCRYPTED or create a second WebRTC connection.  Refuse without terminating it.
+    if (![peerConnection canCreateIncomingPeerConnection]) {
+        DDLogError(@"%@ createIncomingPeerConnectionWithPeerConnectionId: %@ is an outgoing or already created P2P connection", LOG_TAG, peerConnectionId);
+        [self.twinlife assertionWithAssertPoint:[TLPeerConnectionAssertPoint INVALID_CREATE_INCOMING], [TLAssertValue initWithPeerConnectionId:peerConnectionId], nil];
+        block(TLBaseServiceErrorCodeBadRequest, nil);
+        return;
+    }
+    
     TLBaseServiceErrorCode errorCode = [self createSecuredIncomingPeerConnectionWithPeerConnection:peerConnection sessionKeyPair:nil offer:offer offerToReceive:offerToReceive dataChannelDelegate:dataChannelDelegate delegate:delegate withBlock:block];
     
     // If we failed to handle the incoming P2P connection, terminate the P2P with a specific terminate reason to inform the peer.
@@ -702,6 +713,16 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
     }
     if (!peerConnection) {
         block(TLBaseServiceErrorCodeItemNotFound, nil);
+        return;
+    }
+    
+    // Defensive: an outgoing P2P connection (we are the initiator) or a P2P connection already created must never
+    // be created as an incoming P2P connection: it has a valid clear or encrypted SDP state and re-creating it would
+    // either terminate it with NOT_ENCRYPTED or create a second WebRTC connection.  Refuse without terminating it.
+    if (![peerConnection canCreateIncomingPeerConnection]) {
+        DDLogError(@"%@ createIncomingPeerConnectionWithPeerConnectionId: %@ is an outgoing or already created P2P connection", LOG_TAG, peerConnectionId);
+        [self.twinlife assertionWithAssertPoint:[TLPeerConnectionAssertPoint INVALID_CREATE_INCOMING], [TLAssertValue initWithPeerConnectionId:peerConnectionId], nil];
+        block(TLBaseServiceErrorCodeBadRequest, nil);
         return;
     }
     

@@ -76,12 +76,12 @@ static int PUSH_CONTACT_SHARE_OPERATION_SCHEMA_VERSION = 1;
     return PUSH_CONTACT_SHARE_OPERATION_SCHEMA_VERSION;
 }
 
-- (nonnull instancetype)initWithConversation:(nonnull TLConversationImpl *)conversation contactShareDescriptor:(nonnull TLContactShareDescriptor *)contactShareDescriptor avatar:(nonnull NSData *)avatar{
+- (nonnull instancetype)initWithConversation:(nonnull TLConversationImpl *)conversation contactShareDescriptor:(nonnull TLContactShareDescriptor *)contactShareDescriptor avatar:(nonnull NSData *)avatar {
     
     self = [super initWithConversation:conversation type:TLConversationServiceOperationTypePushContactShare descriptor:contactShareDescriptor];
     if (self) {
         _contactShareDescriptor = contactShareDescriptor;
-    
+        _avatar = avatar;
     }
     return self;
 }
@@ -125,6 +125,14 @@ static int PUSH_CONTACT_SHARE_OPERATION_SCHEMA_VERSION = 1;
         // Peer doesn't support polls.
         return [connection operationNotSupportedWithConnection:connection descriptor:contactShareDescriptor];
     }
+}
+
+/// The operation expired, check if the descriptor must be updated.
+/// Returns YES if the descriptor must have its sent date marked with a failure.
+- (BOOL)expireWithDescriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ expireWithDescriptor: %@", LOG_TAG, descriptor);
+
+    return YES;
 }
 
 - (NSString *)description {

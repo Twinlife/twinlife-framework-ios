@@ -107,6 +107,30 @@ typedef void(^ConsumerBlock)(TLBaseServiceErrorCode errorCode, id _Nullable resu
 
 @end
 
+@interface TLListSubscriptionPlansPendingRequest : TLConsumerAccountPendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer;
+
+@end
+
+@interface TLGetSubscriptionPendingRequest : TLConsumerAccountPendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer;
+
+@end
+
+@interface TLSubscribeFeaturePendingRequest : TLConsumerAccountPendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer;
+
+@end
+
+@interface TLCancelFeaturePendingRequest : TLConsumerAccountPendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer;
+
+@end
+
 //
 // Interface: TLAccountService ()
 //

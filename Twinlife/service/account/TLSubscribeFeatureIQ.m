@@ -53,11 +53,15 @@
     TLSubscribeFeatureIQ *subscribeFeatureIQ = (TLSubscribeFeatureIQ *)object;
     switch (subscribeFeatureIQ.merchantId) {
         case TLMerchantIdentificationTypeApple:
-            [encoder writeEnum:1];
+            [encoder writeEnum:4];
             break;
 
         case TLMerchantIdentificationTypeExternal:
             [encoder writeEnum:2];
+            break;
+
+        case TLMerchantIdentificationTypeKreds:
+            [encoder writeEnum:6];
             break;
 
         default:

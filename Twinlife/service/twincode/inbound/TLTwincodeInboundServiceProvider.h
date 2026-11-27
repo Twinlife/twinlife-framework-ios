@@ -6,6 +6,7 @@
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #include "TLDatabaseServiceProvider.h"
@@ -19,7 +20,7 @@
 
 @interface TLTwincodeInboundServiceProvider : TLDatabaseServiceProvider <TLTwincodeObjectFactory>
 
-- (nonnull instancetype)initWithService:(nonnull TLTwincodeInboundService *)service database:(nonnull TLDatabaseService *)database;
+- (nonnull instancetype)initWithObserver:(nonnull id<TLDatabaseServiceObserver>)observer database:(nonnull TLDatabaseService *)database;
 
 - (nullable TLTwincodeInbound *)loadTwincodeWithTwincodeId:(nonnull NSUUID *)twincodeInboundId;
 

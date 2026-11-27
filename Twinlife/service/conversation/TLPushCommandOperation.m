@@ -82,10 +82,8 @@ static TLSerializer *PUSH_COMMAND_OPERATION_SERIALIZER = nil;
         
         TLConversationServicePushCommandIQ *pushTransientObjectIQ = [[TLConversationServicePushCommandIQ alloc] initWithFrom:connection.from to:connection.to requestId:requestId majorVersion:majorVersion minorVersion:minorVersion commandDescriptor:commandDescriptor];
         
-        NSMutableData *data = [[NSMutableData alloc] initWithCapacity:SERIALIZER_BUFFER_DEFAULT_SIZE];
-        TLBinaryEncoder *binaryEncoder = [[TLBinaryEncoder alloc] initWithData:data];
-        [binaryEncoder writeFixedWithData:[TLPeerConnectionService LEADING_PADDING] start:0 length:(int32_t)[[TLPeerConnectionService LEADING_PADDING] length]];
-        [[TLConversationServicePushCommandIQ SERIALIZER] serializeWithSerializerFactory:connection.serializerFactory encoder:binaryEncoder object:pushTransientObjectIQ];
+        // The serialize method verifies that the peer supports the 2.11 version.
+        NSMutableData *data = [pushTransientObjectIQ serializeWithSerializerFactory:connection.serializerFactory];
         [connection sendMessageWithStatType:TLPeerConnectionServiceStatTypeIqSetPushTransient data:data];
 
     }

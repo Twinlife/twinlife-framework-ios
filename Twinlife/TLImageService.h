@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -59,8 +59,6 @@ typedef enum {
 - (void)getImageWithImageId:(nonnull TLImageId *)imageId kind:(TLImageServiceKind) kind withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, UIImage *_Nullable image))block;
 
 - (nullable TLImageInfo *)getImageInfoWithImageId:(nonnull TLImageId *)imageId;
-
-- (nullable NSData *)getLocalImageDataWithImageId:(nonnull TLImageId *)imageId;
 
 /// Create an image identifier associated with the given image and its thumbnail.
 /// The image can be retrieved through `getImage`.  Once the image is saved and an identifier

@@ -21,6 +21,7 @@
 #import "TLAccountServiceSecuredConfiguration.h"
 #import "TLTwinlifeSecuredConfiguration.h"
 #import "TLBaseServiceImpl.h"
+#import "TLManagementService.h"
 #import "TLBinaryErrorPacketIQ.h"
 #import "TLCreateAccountIQ.h"
 #import "TLDeleteAccountIQ.h"
@@ -41,6 +42,9 @@
 #import "TLRestoreRequestIQ.h"
 #import "TLOnTerminateAccountRestoreIQ.h"
 #import "TLBackupService.h"
+#import "TLListSubscriptionPlansIQ.h"
+#import "TLOnGetSubscriptionIQ.h"
+#import "TLOnListSubscriptionPlansIQ.h"
 
 #if 0
 static const int ddLogLevel = DDLogLevelVerbose;
@@ -48,7 +52,7 @@ static const int ddLogLevel = DDLogLevelVerbose;
 static const int ddLogLevel = DDLogLevelWarning;
 #endif
 
-#define ACCOUNT_SERVICE_VERSION @"2.3.1"
+#define ACCOUNT_SERVICE_VERSION @"2.4.0"
 
 #define AUTH_CHALLENGE_SCHEMA_ID               @"91780AB7-016A-463B-9901-434E52C200AE"
 #define AUTH_REQUEST_SCHEMA_ID                 @"BF0A6327-FD04-4DFF-998E-72253CFD91E5"
@@ -64,6 +68,9 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define DELETE_BACKUPS_SCHEMA_ID               @"07e5a262-59c5-486c-a6f7-d3e72dcdcd91"
 #define RESTORE_CHALLENGE_SCHEMA_ID            @"093b4e5c-3040-48d1-9981-cb1f20c16d89"
 #define RESTORE_REQUEST_SCHEMA_ID              @"8576bcf4-5901-4e54-b5d5-7e3b70622a7f"
+#define LIST_SUBSCRIPTIONS_SCHEMA_ID           @"acef0821-541e-4bd1-b0a9-4b4a2d3415c0"
+#define GET_SUBSCRIPTION_SCHEMA_ID             @"03ad9ae3-ae89-44c2-85c5-9b85242f7ad4"
+#define CANCEL_SUBSCRIPTION_REQUEST_SCHEMA_ID  @"9370fc0e-12e2-45af-a2ac-a5bad86cec09"
 
 #define ON_AUTH_CHALLENGE_SCHEMA_ID            @"A5F47729-2FEE-4B38-AC91-3A67F3F9E1B6"
 #define ON_AUTH_REQUEST_SCHEMA_ID              @"9CEE4256-D2B7-4DE3-A724-1F61BB1454C8"
@@ -81,6 +88,9 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define ON_RESTORE_CHALLENGE_ERROR_SCHEMA_ID   @"601d27bb-8cff-4cbb-9194-637b52ac6b07"
 #define ON_RESTORE_REQUEST_SCHEMA_ID           @"cb6ec9af-8af9-4cea-9b84-b62a1f757f59"
 #define ON_RESTORE_REQUEST_ERROR_SCHEMA_ID     @"8687513b-c783-40a3-95e4-70edcd9a5fb1"
+#define ON_LIST_SUBSCRIPTIONS_SCHEMA_ID        @"cb01f871-5aa0-4639-92f6-8bb3995492d6"
+#define ON_GET_SUBSCRIPTION_SCHEMA_ID          @"6c2a0b6a-ba7e-4afc-a257-44025deef5fd"
+#define ON_CANCEL_SUBSCRIPTION_REQUEST_SCHEMA_ID @"c1f3ea3b-0c8c-493a-9305-5976f145596c"
 
 #define MAX_PASSWORD_LENGTH 32
 
@@ -96,6 +106,8 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define RESTORE_REQUEST_REQUEST             10
 #define TERMINATE_RESTORE_REQUEST           11
 #define CHANGE_PASSWORD_REQUEST             12
+#define LIST_SUBSCRIPTION_PLANS_REQUEST     13
+#define GET_SUBSCRIPTION_REQUEST            14
 
 
 static TLBinaryPacketIQSerializer *IQ_AUTH_CHALLENGE_SERIALIZER = nil;
@@ -112,6 +124,9 @@ static TLBinaryPacketIQSerializer *IQ_GET_ALL_BACKUPS_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_DELETE_BACKUPS_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_RESTORE_CHALLENGE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_RESTORE_REQUEST_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_LIST_SUBSCRIPTIONS_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_GET_SUBSCRIPTION_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_CANCEL_SUBSCRIPTION_REQUEST_SERIALIZER = nil;
 
 static TLBinaryPacketIQSerializer *IQ_ON_AUTH_CHALLENGE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_AUTH_REQUEST_SERIALIZER = nil;
@@ -129,6 +144,9 @@ static TLBinaryPacketIQSerializer *IQ_ON_RESTORE_CHALLENGE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_RESTORE_CHALLENGE_ERROR_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_RESTORE_REQUEST_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_RESTORE_REQUEST_ERROR_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_ON_LIST_SUBSCRIPTIONS_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_ON_GET_SUBSCRIPTION_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_ON_CANCEL_SUBSCRIPTION_REQUEST_SERIALIZER = nil;
 
 static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
 
@@ -327,6 +345,46 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
 
 @end
 
+@implementation TLListSubscriptionPlansPendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer {
+    self = [super initWithRequestKind:LIST_SUBSCRIPTION_PLANS_REQUEST consumer:consumer];
+    
+    return self;
+}
+
+@end
+
+@implementation TLGetSubscriptionPendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer {
+    self = [super initWithRequestKind:GET_SUBSCRIPTION_REQUEST consumer:consumer];
+    
+    return self;
+}
+
+@end
+
+@implementation TLSubscribeFeaturePendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer {
+    self = [super initWithRequestKind:SUBSCRIBE_REQUEST consumer:consumer];
+    
+    return self;
+}
+
+@end
+
+@implementation TLCancelFeaturePendingRequest
+
+- (nonnull instancetype)initWithConsumer:(nonnull ConsumerBlock)consumer {
+    self = [super initWithRequestKind:CANCEL_REQUEST consumer:consumer];
+    
+    return self;
+}
+
+@end
+
 //
 // Implementation: TLAccountServiceConfiguration
 //
@@ -347,6 +405,86 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
 @end
 
 //
+// Implementation: TLSubscriptionPlan
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLSubscriptionPlan"
+
+@implementation TLSubscriptionPlan
+
+- (nonnull instancetype)initWithName:(nonnull NSString *)name planId:(nonnull NSString *)planId amount:(int64_t)amount amountUnit:(int64_t)amountUnit noteClass:(int64_t)noteClass duration:(int64_t)duration {
+    DDLogVerbose(@"%@ initWithName: %@ planId: %@ amount: %lld amountUnit: %lld noteClass: %lld duration: %lld", LOG_TAG, name, planId, amount, amountUnit, noteClass, duration);
+    
+    self = [super init];
+    if (self) {
+        _name = name;
+        _planId = planId;
+        _amount = amount;
+        _amountUnit = amountUnit;
+        _noteClass = noteClass;
+        _duration = duration;
+    }
+    
+    return self;
+}
+
+- (nonnull NSString *)description {
+
+    NSMutableString *string = [NSMutableString stringWithCapacity:1024];
+    [string appendString:@"TLSubscriptionPlan["];
+    [string appendFormat:@" name: %@", self.name];
+    [string appendFormat:@" amount: %lld", self.amount];
+    [string appendFormat:@" amountUnit: %lld", self.amountUnit];
+    [string appendFormat:@" noteClass: %lld", self.noteClass];
+    [string appendFormat:@" duration: %lld]", self.duration];
+    return string;
+}
+
+@end
+
+//
+// Implementation: TLSubscription
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLSubscription"
+
+@implementation TLSubscription
+
+- (nonnull instancetype)initWithFeatures:(nonnull NSString *)features merchant:(TLMerchantIdentificationType)merchant status:(TLSubscriptionStatus)status plan:(nullable TLSubscriptionPlan *)plan purchaseToken:(nonnull NSString *)purchaseToken validationDate:(int64_t)validationDate expirationDate:(int64_t)expirationDate terminationDate:(int64_t)terminationDate {
+    DDLogVerbose(@"%@ initWithFeatures: %@ merchant: %u status: %lu plan: %@ purchaseToken: %@ validationDate: %lld expirationDate: %lld terminationDate: %lld", LOG_TAG, features, merchant, status, plan, purchaseToken, validationDate, expirationDate, terminationDate);
+    
+    self = [super init];
+    if (self) {
+        _features = features;
+        _merchant = merchant;
+        _plan = plan;
+        _status = status;
+        _purchaseToken = purchaseToken;
+        _validationDate = validationDate;
+        _expirationDate = expirationDate;
+        _terminationDate = terminationDate;
+    }
+    
+    return self;
+}
+
+- (nonnull NSString *)description {
+
+    NSMutableString *string = [NSMutableString stringWithCapacity:1024];
+    [string appendString:@"TLSubscription["];
+    [string appendFormat:@" features: %@", self.features];
+    [string appendFormat:@" status: %lu", self.status];
+    [string appendFormat:@" validationDate: %lld", self.validationDate];
+    [string appendFormat:@" expirationDate: %lld", self.expirationDate];
+    [string appendFormat:@" plan: %@]", self.plan];
+    return string;
+}
+
+@end
+
+//
 // Implementation: TLAccountService
 //
 
@@ -361,8 +499,12 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     IQ_AUTH_REQUEST_SERIALIZER = [[TLAuthRequestIQSerializer alloc] initWithSchema:AUTH_REQUEST_SCHEMA_ID schemaVersion:3];
     IQ_CREATE_ACCOUNT_SERIALIZER = [[TLCreateAccountIQSerializer alloc] initWithSchema:CREATE_ACCOUNT_SCHEMA_ID schemaVersion:2];
     IQ_DELETE_ACCOUNT_SERIALIZER = [[TLDeleteAccountIQSerializer alloc] initWithSchema:DELETE_ACCOUNT_SCHEMA_ID schemaVersion:1];
-    IQ_SUBSCRIBE_FEATURE_SERIALIZER = [[TLSubscribeFeatureIQSerializer alloc] initWithSchema:SUBSCRIBE_FEATURE_SCHEMA_ID schemaVersion:1];
-    IQ_CANCEL_FEATURE_SERIALIZER = [[TLCancelFeatureIQSerializer alloc] initWithSchema:CANCEL_FEATURE_SCHEMA_ID schemaVersion:1];
+    IQ_SUBSCRIBE_FEATURE_SERIALIZER = [[TLSubscribeFeatureIQSerializer alloc] initWithSchema:SUBSCRIBE_FEATURE_SCHEMA_ID schemaVersion:2];
+    IQ_CANCEL_FEATURE_SERIALIZER = [[TLCancelFeatureIQSerializer alloc] initWithSchema:CANCEL_FEATURE_SCHEMA_ID schemaVersion:2];
+    IQ_LIST_SUBSCRIPTIONS_SERIALIZER = [[TLListSubscriptionPlansIQSerializer alloc] initWithSchema:LIST_SUBSCRIPTIONS_SCHEMA_ID schemaVersion:1];
+    IQ_GET_SUBSCRIPTION_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:GET_SUBSCRIPTION_SCHEMA_ID schemaVersion:1];
+    IQ_CANCEL_SUBSCRIPTION_REQUEST_SERIALIZER = [[TLOnGetSubscriptionIQSerializer alloc] initWithSchema:CANCEL_SUBSCRIPTION_REQUEST_SCHEMA_ID schemaVersion:1];
+
     IQ_PONG_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:PONG_SCHEMA_ID schemaVersion:1];
     IQ_TERMINATE_ACCOUNT_RESTORE_SERIALIZER = [[TLTerminateAccountRestoreIQSerializer alloc] initWithSchema:TERMINATE_ACCOUNT_RESTORE_SCHEMA_ID schemaVersion:1];
     IQ_GENERATE_BACKUP_KEY_SERIALIZER = [[TLGenerateBackupKeyIQSerializer alloc] initWithSchema:GENERATE_BACKUP_KEY_SCHEMA_ID schemaVersion:1];
@@ -377,8 +519,11 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     IQ_ON_AUTH_ERROR_SERIALIZER = [[TLBinaryErrorPacketIQSerializer alloc] initWithSchema:ON_AUTH_ERROR_SCHEMA_ID schemaVersion:1];
     IQ_ON_CREATE_ACCOUNT_SERIALIZER = [[TLOnCreateAccountIQSerializer alloc] initWithSchema:ON_CREATE_ACCOUNT_SCHEMA_ID schemaVersion:1];
     IQ_ON_DELETE_ACCOUNT_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_DELETE_ACCOUNT_SCHEMA_ID schemaVersion:1];
-    IQ_ON_SUBSCRIBE_FEATURE_SERIALIZER = [[TLOnSubscribeFeatureIQSerializer alloc] initWithSchema:ON_SUBSCRIBE_FEATURE_SCHEMA_ID schemaVersion:1];
-    IQ_ON_CANCEL_FEATURE_SERIALIZER = [[TLOnSubscribeFeatureIQSerializer alloc] initWithSchema:ON_CANCEL_FEATURE_SCHEMA_ID schemaVersion:1];
+    IQ_ON_LIST_SUBSCRIPTIONS_SERIALIZER = [[TLOnListSubscriptionPlansIQSerializer alloc] initWithSchema:ON_LIST_SUBSCRIPTIONS_SCHEMA_ID schemaVersion:1];
+    IQ_ON_GET_SUBSCRIPTION_SERIALIZER = [[TLOnGetSubscriptionIQSerializer alloc] initWithSchema:ON_GET_SUBSCRIPTION_SCHEMA_ID schemaVersion:1];
+
+    IQ_ON_SUBSCRIBE_FEATURE_SERIALIZER = [[TLOnGetSubscriptionIQSerializer alloc] initWithSchema:ON_SUBSCRIBE_FEATURE_SCHEMA_ID schemaVersion:2];
+    IQ_ON_CANCEL_FEATURE_SERIALIZER = [[TLOnGetSubscriptionIQSerializer alloc] initWithSchema:ON_CANCEL_FEATURE_SCHEMA_ID schemaVersion:2];
     IQ_ON_SERVER_PING_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_SERVER_PING_SCHEMA_ID schemaVersion:1];
     IQ_ON_GENERATE_BACKUP_KEY_SERIALIZER = [[TLOnGenerateBackupKeyIQSerializer alloc] initWithSchema:ON_GENERATE_BACKUP_KEY_SCHEMA_ID schemaVersion:1];
     IQ_ON_GET_ALL_BACKUPS_SERIALIZER = [[TLOnGetAllBackupsIQSerializer alloc] initWithSchema:ON_GET_ALL_BACKUPS_SCHEMA_ID schemaVersion:1];
@@ -485,11 +630,17 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
         [twinlife addPacketListener:IQ_ON_DELETE_ACCOUNT_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
             [self onDeleteAccountWithIQ:iq];
         }];
+        [twinlife addPacketListener:IQ_ON_LIST_SUBSCRIPTIONS_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
+            [self onListSubscriptionPlansWithIQ:iq];
+        }];
+        [twinlife addPacketListener:IQ_ON_GET_SUBSCRIPTION_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
+            [self onGetSubscriptionWithIQ:iq];
+        }];
         [twinlife addPacketListener:IQ_ON_SUBSCRIBE_FEATURE_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
             [self onSubscribeFeatureWithIQ:iq];
         }];
         [twinlife addPacketListener:IQ_ON_CANCEL_FEATURE_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
-            [self onSubscribeFeatureWithIQ:iq];
+            [self onCancelFeatureWithIQ:iq];
         }];
         [twinlife addPacketListener:IQ_ON_SERVER_PING_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
             [self onServerPingWithIQ:iq];
@@ -649,6 +800,8 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
 - (void)onDisconnect {
     DDLogVerbose(@"%@: onDisconnect", LOG_TAG);
     
+    // Erase sensitive information in case an authentication has not finished.
+    NSMutableArray<TLConsumerAccountPendingRequest *> *droppedRequests = [NSMutableArray array];
     @synchronized (self.pendingRequests) {
         NSMutableArray<NSNumber *> *requestsToRemove = [NSMutableArray array];
         
@@ -657,6 +810,9 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
             
             if ([AUTH_REQUEST_KINDS containsObject:@(request.requestKind)]) {
                 [requestsToRemove addObject:requestId];
+                if ([request isKindOfClass:[TLConsumerAccountPendingRequest class]]) {
+                    [droppedRequests addObject:(TLConsumerAccountPendingRequest *)request];
+                }
             }
         }
         
@@ -668,6 +824,10 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     self.authUser = nil;
     
     [super onDisconnect];
+    
+    for (TLConsumerAccountPendingRequest *request in droppedRequests) {
+        request.consumer(TLBaseServiceErrorCodeTwinlifeOffline, nil);
+    }
 }
 
 - (void)onSignIn {
@@ -700,7 +860,7 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     }
 }
 
-- (void)onUpdateConfigurationWithConfiguration:(TLBaseServiceImplConfiguration *)configuration {
+- (void)onUpdateConfigurationWithConfiguration:(TLConfiguration *)configuration {
     DDLogVerbose(@"%@ onUpdateConfigurationWithConfiguration: %@", LOG_TAG, configuration);
 
     NSString *features = configuration.features;
@@ -865,36 +1025,188 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
-- (void)subscribeFeatureWithRequestId:(int64_t)requestId merchantId:(TLMerchantIdentificationType)merchantId purchaseProductId:(nonnull NSString *)purchaseProductId purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId {
-    DDLogVerbose(@"%@ subscribeFeatureWithRequestId: %lld merchantId: %d purchaseProductId: %@ purchaseToken: %@ purchaseOrderId: %@", LOG_TAG, requestId, merchantId, purchaseProductId, purchaseToken, purchaseOrderId);
+- (void)listSubscriptionPlansWithMerchant:(TLMerchantIdentificationType)merchant noteClass:(int64_t)noteClass withBlock:(nonnull void (^)(TLBaseServiceErrorCode status, NSArray<TLSubscriptionPlan *> *))block {
+    DDLogVerbose(@"%@ listSubscriptionPlansWithMerchant: %d noteClass: %lld", LOG_TAG, merchant, noteClass);
     
     if (!self.serviceOn) {
         return;
     }
 
+    int64_t requestId = [TLTwinlife newRequestId];
     @synchronized (self.pendingRequests) {
-        self.pendingRequests[@(requestId)] = [[TLAccountPendingRequest alloc] initWithRequestKind:SUBSCRIBE_REQUEST];
+        self.pendingRequests[@(requestId)] = [[TLListSubscriptionPlansPendingRequest alloc] initWithConsumer:block];
     }
 
-    TLSubscribeFeatureIQ *iq = [[TLSubscribeFeatureIQ alloc] initWithSerializer:IQ_SUBSCRIBE_FEATURE_SERIALIZER requestId:requestId merchantId:merchantId purchaseProductId:purchaseProductId purchaseToken:purchaseToken purchaseOrderId:purchaseOrderId];
+    TLListSubscriptionPlansIQ *iq = [[TLListSubscriptionPlansIQ alloc] initWithSerializer:IQ_LIST_SUBSCRIPTIONS_SERIALIZER requestId:requestId merchant:merchant noteClass:noteClass];
 
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
-- (void)cancelFeatureWithRequestId:(int64_t)requestId merchantId:(TLMerchantIdentificationType)merchantId purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId {
-    DDLogVerbose(@"%@ cancelFeatureWithRequestId: %lld merchantId: %d purchaseToken: %@ purchaseOrderId: %@", LOG_TAG, requestId, merchantId, purchaseToken, purchaseOrderId);
+- (void)onListSubscriptionPlansWithIQ:(nonnull TLBinaryPacketIQ *)iq {
+    DDLogVerbose(@"%@ onListSubscriptionPlansWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLOnListSubscriptionPlansIQ class]]) {
+        return;
+    }
+
+    TLOnListSubscriptionPlansIQ *onListSubscriptionPlanIQ = (TLOnListSubscriptionPlansIQ *)iq;
+    int64_t requestId = onListSubscriptionPlanIQ.requestId;
+    NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
+    [self receivedBinaryIQ:iq];
+    
+    TLListSubscriptionPlansPendingRequest *pendingRequest = (TLListSubscriptionPlansPendingRequest *)[self removePendingRequestWithRequestId:lRequestId expectedClass:TLListSubscriptionPlansPendingRequest.class];
+    
+    if (!pendingRequest) {
+        return;
+    }
+
+    pendingRequest.consumer(TLBaseServiceErrorCodeSuccess, onListSubscriptionPlanIQ.subscriptionPlans);
+}
+
+- (void)getCurrentSubscriptionWithBlock:(nonnull void (^)(TLBaseServiceErrorCode status, TLSubscription *))block {
+    DDLogVerbose(@"%@ getCurrentSubscriptionWithBlock", LOG_TAG);
     
     if (!self.serviceOn) {
         return;
     }
 
+    int64_t requestId = [TLTwinlife newRequestId];
     @synchronized (self.pendingRequests) {
-        self.pendingRequests[@(requestId)] = [[TLAccountPendingRequest alloc] initWithRequestKind:CANCEL_REQUEST];
+        self.pendingRequests[@(requestId)] = [[TLGetSubscriptionPendingRequest alloc] initWithConsumer:block];
     }
 
-    TLCancelFeatureIQ *iq = [[TLCancelFeatureIQ alloc] initWithSerializer:IQ_CANCEL_FEATURE_SERIALIZER requestId:requestId merchantId:merchantId purchaseToken:purchaseToken purchaseOrderId:purchaseOrderId];
+    TLBinaryPacketIQ *iq = [[TLBinaryPacketIQ alloc] initWithSerializer:IQ_GET_SUBSCRIPTION_SERIALIZER requestId:requestId];
 
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+}
+
+- (void)onGetSubscriptionWithIQ:(nonnull TLBinaryPacketIQ *)iq {
+    DDLogVerbose(@"%@ onGetSubscriptionWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLOnGetSubscriptionIQ class]]) {
+        return;
+    }
+
+    TLOnGetSubscriptionIQ *onGetSubscriptionIQ = (TLOnGetSubscriptionIQ *)iq;
+    int64_t requestId = onGetSubscriptionIQ.requestId;
+    NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
+    [self receivedBinaryIQ:iq];
+    
+    TLGetSubscriptionPendingRequest *pendingRequest = (TLGetSubscriptionPendingRequest *)[self removePendingRequestWithRequestId:lRequestId expectedClass:TLGetSubscriptionPendingRequest.class];
+    
+    if (!pendingRequest) {
+        return;
+    }
+
+    pendingRequest.consumer(TLBaseServiceErrorCodeSuccess, onGetSubscriptionIQ.subscription);
+}
+
+- (void)subscribeFeatureWithMerchant:(TLMerchantIdentificationType)merchant purchaseProductId:(nonnull NSString *)purchaseProductId purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId withBlock:(nonnull void (^)(TLBaseServiceErrorCode status, TLSubscription *_Nullable))block {
+    DDLogVerbose(@"%@ subscribeFeatureWithMerchant: %d purchaseProductId: %@ purchaseToken: %@ purchaseOrderId: %@", LOG_TAG, merchant, purchaseProductId, purchaseToken, purchaseOrderId);
+    
+    if (!self.serviceOn) {
+        return;
+    }
+
+    int64_t requestId = [TLTwinlife newRequestId];
+    @synchronized (self.pendingRequests) {
+        self.pendingRequests[@(requestId)] = [[TLSubscribeFeaturePendingRequest alloc] initWithConsumer:block];
+    }
+
+    TLSubscribeFeatureIQ *iq = [[TLSubscribeFeatureIQ alloc] initWithSerializer:IQ_SUBSCRIBE_FEATURE_SERIALIZER requestId:requestId merchantId:merchant purchaseProductId:purchaseProductId purchaseToken:purchaseToken purchaseOrderId:purchaseOrderId];
+
+    [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+}
+
+- (void)onSubscribeFeatureWithIQ:(nonnull TLBinaryPacketIQ *)iq {
+    DDLogVerbose(@"%@ onSubscribeFeatureWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLOnGetSubscriptionIQ class]]) {
+        return;
+    }
+    
+    TLOnGetSubscriptionIQ *onGetSubscriptionIQ = (TLOnGetSubscriptionIQ *)iq;
+    int64_t requestId = onGetSubscriptionIQ.requestId;
+    NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
+    [self receivedBinaryIQ:iq];
+    
+    TLSubscribeFeaturePendingRequest *pendingRequest = (TLSubscribeFeaturePendingRequest *)[self removePendingRequestWithRequestId:lRequestId expectedClass:TLSubscribeFeaturePendingRequest.class];
+    
+    if (!pendingRequest) {
+        return;
+    }
+
+    TLSubscription *subscription = onGetSubscriptionIQ.subscription;
+    NSString *features = subscription ? subscription.features : @"";
+    if ([self.securedConfiguration isUpdatedWithSubscribedFeatures:features]) {
+
+        // When the allowed features is changed, update the list.
+        @synchronized (self) {
+            self.securedConfiguration.subscribedFeatures = features;
+            [self.allowedFeatures removeAllObjects];
+
+            NSArray<NSString *> *featureList = [features componentsSeparatedByString: @","];
+            [self.allowedFeatures addObjectsFromArray:featureList];
+
+            // Save so that we can restore a default subscribedFeatures list when we don't have the network.
+            [self.securedConfiguration synchronize];
+        }
+    }
+    pendingRequest.consumer(TLBaseServiceErrorCodeSuccess, subscription);
+}
+
+- (void)cancelFeatureWithMerchant:(TLMerchantIdentificationType)merchant purchaseToken:(nonnull NSString *)purchaseToken purchaseOrderId:(nonnull NSString *)purchaseOrderId withBlock:(nonnull void (^)(TLBaseServiceErrorCode status, TLSubscription *_Nullable))block {
+    DDLogVerbose(@"%@ cancelFeatureWithMerchant: %d purchaseToken: %@ purchaseOrderId: %@", LOG_TAG, merchant, purchaseToken, purchaseOrderId);
+    
+    if (!self.serviceOn) {
+        return;
+    }
+
+    int64_t requestId = [TLTwinlife newRequestId];
+    @synchronized (self.pendingRequests) {
+        self.pendingRequests[@(requestId)] = [[TLCancelFeaturePendingRequest alloc] initWithConsumer:block];
+    }
+
+    TLCancelFeatureIQ *iq = [[TLCancelFeatureIQ alloc] initWithSerializer:IQ_CANCEL_FEATURE_SERIALIZER requestId:requestId merchantId:merchant purchaseToken:purchaseToken purchaseOrderId:purchaseOrderId];
+
+    [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+}
+
+- (void)onCancelFeatureWithIQ:(nonnull TLBinaryPacketIQ *)iq {
+    DDLogVerbose(@"%@ onCancelFeatureWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLOnGetSubscriptionIQ class]]) {
+        return;
+    }
+    
+    TLOnGetSubscriptionIQ *onGetSubscriptionIQ = (TLOnGetSubscriptionIQ *)iq;
+    int64_t requestId = onGetSubscriptionIQ.requestId;
+    NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
+    [self receivedBinaryIQ:iq];
+    
+    TLCancelFeaturePendingRequest *pendingRequest = (TLCancelFeaturePendingRequest *)[self removePendingRequestWithRequestId:lRequestId expectedClass:TLCancelFeaturePendingRequest.class];
+    
+    if (!pendingRequest) {
+        return;
+    }
+
+    TLSubscription *subscription = onGetSubscriptionIQ.subscription;
+    NSString *features = subscription ? subscription.features : @"";
+    if ([self.securedConfiguration isUpdatedWithSubscribedFeatures:features]) {
+
+        // When the allowed features is changed, update the list.
+        @synchronized (self) {
+            self.securedConfiguration.subscribedFeatures = features;
+            [self.allowedFeatures removeAllObjects];
+
+            NSArray<NSString *> *featureList = [features componentsSeparatedByString: @","];
+            [self.allowedFeatures addObjectsFromArray:featureList];
+
+            // Save so that we can restore a default subscribedFeatures list when we don't have the network.
+            [self.securedConfiguration synchronize];
+        }
+    }
+    pendingRequest.consumer(TLBaseServiceErrorCodeSuccess, subscription);
 }
 
 - (void)restoreAccountSecuredConfigurationWithAccountConfiguration:(nonnull TLAccountServiceSecuredConfiguration *)accountConfiguration restoreCount:(int)restoreCount {
@@ -1071,8 +1383,6 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     
     DDLogError(@"%@ Restore auth failed: %@", LOG_TAG, errorPacketIQ);
     
-    self.authUser = nil;
-
     NSNumber *requestId = [NSNumber numberWithLongLong:iq.requestId];
         
     TLConsumerAccountPendingRequest *pendingRequest = (TLConsumerAccountPendingRequest *)[self removePendingRequestWithRequestId:requestId expectedClass:TLRestoreChallengePendingRequest.class];
@@ -1165,6 +1475,7 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     DDLogVerbose(@"%@ generateBackupKeyWithBackupId:%@", LOG_TAG, backupId.UUIDString);
     
     if (!self.serviceOn) {
+        block(TLBaseServiceErrorCodeServiceUnavailable, nil, nil, -1);
         return;
     }
     
@@ -1237,6 +1548,7 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     DDLogVerbose(@"%@ getAllBackupsWithBlock", LOG_TAG);
     
     if (!self.serviceOn) {
+        block(TLBaseServiceErrorCodeServiceUnavailable, nil);
         return;
     }
     
@@ -1283,6 +1595,7 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     DDLogVerbose(@"%@ deleteBackupsWithBlock", LOG_TAG);
 
     if (!self.serviceOn) {
+        block(TLBaseServiceErrorCodeServiceUnavailable);
         return;
     }
     
@@ -1339,15 +1652,6 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
             [self onErrorWithRequestId:requestId errorCode:errorCode errorParameter:nil];
         } else if ([pendingRequest isKindOfClass:TLConsumerAccountPendingRequest.class]){
             ((TLConsumerAccountPendingRequest *)pendingRequest).consumer(errorCode, nil);
-        } else {
-            for (id delegate in self.delegates) {
-                if ([delegate respondsToSelector:@selector(onSubscribeUpdateWithRequestId:errorCode:)]) {
-                    id<TLAccountServiceDelegate> lDelegate = delegate;
-                    dispatch_async([self.twinlife twinlifeQueue], ^{
-                        [lDelegate onSubscribeUpdateWithRequestId:requestId errorCode:errorCode];
-                    });
-                }
-            }
         }
         return;
     }
@@ -1570,52 +1874,6 @@ static NSSet<NSNumber *> *AUTH_REQUEST_KINDS = nil;
     [self receivedBinaryIQ:iq];
 
     [self finishDeleteAccountWithRequestId:iq.requestId];
-}
-
-- (void)onSubscribeFeatureWithIQ:(nonnull TLBinaryPacketIQ *)iq {
-    DDLogVerbose(@"%@ onSubscribeFeatureWithIQ: %@", LOG_TAG, iq);
-
-    if (![iq isKindOfClass:[TLOnSubscribeFeatureIQ class]]) {
-        return;
-    }
-    
-    TLOnSubscribeFeatureIQ *onSubscribeFeatureIQ = (TLOnSubscribeFeatureIQ *)iq;
-    int64_t requestId = onSubscribeFeatureIQ.requestId;
-    NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
-    [self receivedBinaryIQ:iq];
-    
-    TLAccountPendingRequest *pendingRequest = [self removePendingRequestWithRequestId:lRequestId expectedClass:TLAccountPendingRequest.class];
-    
-    if (!pendingRequest) {
-        return;
-    }
-    
-    TLBaseServiceErrorCode errorCode = onSubscribeFeatureIQ.errorCode;
-    NSString *features = onSubscribeFeatureIQ.features;
-
-    if ([self.securedConfiguration isUpdatedWithSubscribedFeatures:features]) {
-
-        // When the allowed features is changed, update the list.
-        @synchronized (self) {
-            self.securedConfiguration.subscribedFeatures = features;
-            [self.allowedFeatures removeAllObjects];
-
-            NSArray<NSString *> *featureList = [features componentsSeparatedByString: @","];
-            [self.allowedFeatures addObjectsFromArray:featureList];
-
-            // Save so that we can restore a default subscribedFeatures list when we don't have the network.
-            [self.securedConfiguration synchronize];
-        }
-    }
-
-    for (id delegate in self.delegates) {
-        if ([delegate respondsToSelector:@selector(onSubscribeUpdateWithRequestId:errorCode:)]) {
-            id<TLAccountServiceDelegate> lDelegate = delegate;
-            dispatch_async([self.twinlife twinlifeQueue], ^{
-                [lDelegate onSubscribeUpdateWithRequestId:requestId errorCode:errorCode];
-            });
-        }
-    }
 }
 
 - (void)onServerPingWithIQ:(nonnull TLBinaryPacketIQ *)iq {

@@ -18,6 +18,7 @@
 #import "TLCryptoService.h"
 
 #import "TLBinaryCompactEncoder.h"
+#import "NSUUID+Extensions.h"
 
 #import "TLCreateRosterIQ.h"
 #import "TLListRosterIQ.h"
@@ -38,7 +39,7 @@ static const int ddLogLevel = DDLogLevelVerbose;
 static const int ddLogLevel = DDLogLevelWarning;
 #endif
 
-#define SECURE_ROSTER_SERVICE_VERSION    @"1.0.0"
+#define SECURE_ROSTER_SERVICE_VERSION    @"1.0.1"
 
 const int TLSecureRosterServiceAllowEmptyKey = 0x01;
 
@@ -123,18 +124,20 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 @interface TLListRosterPendingRequest : TLSecureRosterPendingRequest
 
 @property (readonly, nonnull) TLRosterId *rosterId;
+@property (readonly, nonnull) TLTwincodeOutbound *signingTwincode;
 @property (readonly, nonnull) void (^complete)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys);
 
-- (nonnull instancetype)initWithRosterId:(nonnull TLRosterId *)rosterId complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys))complete;
+- (nonnull instancetype)initWithRosterId:(nonnull TLRosterId *)rosterId signingTwincode:(nonnull TLTwincodeOutbound *)signingTwincode complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys))complete;
 
 @end
 
 @implementation TLListRosterPendingRequest
 
-- (nonnull instancetype)initWithRosterId:(nonnull TLRosterId *)rosterId complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys))complete {
+- (nonnull instancetype)initWithRosterId:(nonnull TLRosterId *)rosterId signingTwincode:(nonnull TLTwincodeOutbound *)signingTwincode complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys))complete {
     self = [super init];
     if (self) {
         _rosterId = rosterId;
+        _signingTwincode = signingTwincode;
         _complete = complete;
     }
     return self;
@@ -181,18 +184,26 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     return self;
 }
 
-- (nonnull instancetype)initWithValue:(nonnull NSString *)value {
-    self = [super init];
-    if (self) {
-        NSArray<NSString *> *parts = [value componentsSeparatedByString:@":"];
-        if (parts.count == 2) {
-            _rosterId = [[NSUUID alloc] initWithUUIDString:parts[0]];
-            _schemaId = [[NSUUID alloc] initWithUUIDString:parts[1]];
-        } else {
-            [NSException raise:@"InvalidArgumentException" format:@"Invalid RosterId value: %@", value];
-        }
++ (nullable instancetype)createWithValue:(nullable NSString *)value {
+
+    if (!value) {
+        return nil;
     }
-    return self;
+    NSArray<NSString *> *parts = [value componentsSeparatedByString:@":"];
+    if (parts.count != 2) {
+        return nil;
+    }
+    NSUUID *rosterId = [NSUUID toUUID:parts[0]];
+    NSUUID *schemaId = [NSUUID toUUID:parts[1]];
+    if (!rosterId || !schemaId) {
+        return nil;
+    }
+    return [[TLRosterId alloc] initWithId:rosterId schemaId:schemaId];
+}
+
+- (NSString *)description {
+
+    return [NSString stringWithFormat:@"%@:%@", self.rosterId.UUIDString, self.schemaId.UUIDString];
 }
 
 @end
@@ -259,7 +270,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 // Implementation: TLSecureRoster
 //
 
-@implementation TLSecureRoster : NSObject
+@implementation TLSecureRoster
 
 - (nonnull instancetype)initWithRosterId:(nonnull TLRosterId *)rosterId maxMemberCount:(int)maxMemberCount groups:(nonnull NSArray<TLSignedRosterGroup *> *)groups {
     
@@ -290,6 +301,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
         _memberPublicKey = memberPublicKey;
     }
     return self;
+}
+
+- (NSString *)description {
+
+    return [NSString stringWithFormat:@"TLMemberIdentity[%@ permission=%lld]", self.memberTwincodeId, self.memberPermission];
 }
 
 @end
@@ -371,7 +387,6 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 
     self = [super initWithTwinlife:twinlife];
     if (self) {
-        [[self class] initialize];
         [self setServiceConfiguration:[[TLSecureRosterServiceConfiguration alloc] init]];
 
         // Register the binary IQ handlers for the responses.
@@ -415,12 +430,6 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     [self setConfigured:YES];
 }
 
-- (void)onTwinlifeOnline {
-    DDLogVerbose(@"%@ onTwinlifeOnline", LOG_TAG);
-
-    [super onTwinlifeOnline];
-}
-
 - (void)onSignOut {
     DDLogVerbose(@"%@ onSignOut", LOG_TAG);
 
@@ -438,12 +447,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
         return;
     }
 
+    NSData *rawPublicKey = [publicKey publicKey];
+    if (!rawPublicKey) {
+        complete(TLBaseServiceErrorCodeNoPublicKey, nil);
+        return;
+    }
+
     NSNumber *requestId = [TLBaseService newRequestId];
     @synchronized(self.pendingRequests) {
         self.pendingRequests[requestId] = [[TLCreateRosterPendingRequest alloc] initWithSchemaId:rosterSchemaId complete:complete];
     }
 
-    TLCreateRosterIQ *createRosterIQ = [[TLCreateRosterIQ alloc] initWithSerializer:IQ_CREATE_ROSTER_SERIALIZER requestId:requestId.longLongValue createOptions:createOptions rosterSchemaId:rosterSchemaId publicKeyId:publicKeyId publicKey:[publicKey publicKey]];
+    TLCreateRosterIQ *createRosterIQ = [[TLCreateRosterIQ alloc] initWithSerializer:IQ_CREATE_ROSTER_SERIALIZER requestId:requestId.longLongValue createOptions:createOptions rosterSchemaId:rosterSchemaId publicKeyId:publicKeyId publicKey:rawPublicKey];
     [self sendBinaryIQ:createRosterIQ factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
@@ -464,8 +479,8 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     [self createRosterWithCreateOptions:createOptions rosterSchemaId:rosterSchemaId publicKeyId:signingTwincode.uuid publicKey:publicKey complete:complete];
 }
 
-- (void)listRosterWithRosterId:(nonnull TLRosterId *)rosterId afterCreationTime:(int64_t)afterCreationTime complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys))complete {
-    DDLogVerbose(@"%@ listRosterWithRosterId: %@ afterCreationTime: %lld", LOG_TAG, rosterId, afterCreationTime);
+- (void)listRosterWithRosterId:(nonnull TLRosterId *)rosterId signingTwincode:(nonnull TLTwincodeOutbound *)signingTwincode afterCreationTime:(int64_t)afterCreationTime complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLSecureRoster * _Nullable keys))complete {
+    DDLogVerbose(@"%@ listRosterWithRosterId: %@ signingTwincode: %@ afterCreationTime: %lld", LOG_TAG, rosterId, signingTwincode, afterCreationTime);
 
     if (![self isServiceOn]) {
         complete(TLBaseServiceErrorCodeServiceUnavailable, nil);
@@ -474,7 +489,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 
     NSNumber *requestId = [TLBaseService newRequestId];
     @synchronized(self.pendingRequests) {
-        self.pendingRequests[requestId] = [[TLListRosterPendingRequest alloc] initWithRosterId:rosterId complete:complete];
+        self.pendingRequests[requestId] = [[TLListRosterPendingRequest alloc] initWithRosterId:rosterId signingTwincode:signingTwincode complete:complete];
     }
 
     TLListRosterIQ *listRosterIQ = [[TLListRosterIQ alloc] initWithSerializer:IQ_LIST_ROSTER_SERIALIZER requestId:requestId.longLongValue rosterId:rosterId.rosterId minimumCreationTime:afterCreationTime];
@@ -482,9 +497,15 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 }
 
 - (void)addMemberWithRosterId:(nonnull TLRosterId *)rosterId signingMember:(nonnull TLTwincodeOutbound *)signingMember newMemberTwincodeId:(nonnull NSUUID *)newMemberTwincodeId newMemberPermission:(int64_t)newMemberPermission newMemberPublicKey:(nonnull TLPublicKeyData *)newMemberPublicKey complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode))complete {
-    DDLogVerbose(@"%@ addMemberWithRosterId: %@ signingMember: %@", LOG_TAG, rosterId, signingMember);
+    DDLogVerbose(@"%@ addMemberWithRosterId: %@ signingMember: %@ newMemberTwincodeId: %@", LOG_TAG, rosterId, signingMember, newMemberTwincodeId);
 
-    TLMemberIdentity *member = [[TLMemberIdentity alloc] initWithMemberTwincodeId:newMemberTwincodeId memberPermission:newMemberPermission memberPublicKey:[newMemberPublicKey publicKey]];
+    NSData *rawPublicKey = [newMemberPublicKey publicKey];
+    if (!rawPublicKey) {
+        complete(TLBaseServiceErrorCodeNoPublicKey);
+        return;
+    }
+
+    TLMemberIdentity *member = [[TLMemberIdentity alloc] initWithMemberTwincodeId:newMemberTwincodeId memberPermission:newMemberPermission memberPublicKey:rawPublicKey];
     [self addMembersWithRosterId:rosterId signingMember:signingMember members:@[member] complete:complete];
 }
 
@@ -500,7 +521,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 }
 
 - (void)addMembersWithRosterId:(nonnull TLRosterId *)rosterId signingMember:(nonnull TLTwincodeOutbound *)signingMember members:(nonnull NSArray<TLMemberIdentity *> *)membersToAdd complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode))complete {
-    DDLogVerbose(@"%@ addMemberWithRosterId: %@ signingMember: %@", LOG_TAG, rosterId, signingMember);
+    DDLogVerbose(@"%@ addMembersWithRosterId: %@ signingMember: %@ members: %@", LOG_TAG, rosterId, signingMember, membersToAdd);
 
     if (![self isServiceOn]) {
         complete(TLBaseServiceErrorCodeServiceUnavailable);
@@ -560,7 +581,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 }
 
 - (void)addMembersWithRosterId:(nonnull TLRosterId *)rosterId signingMember:(nonnull TLTwincodeOutbound *)signingMember groupConversation:(nonnull id<TLGroupConversation>)groupConversation complete:(nonnull void (^)(TLBaseServiceErrorCode errorCode))complete {
-    DDLogVerbose(@"%@ addMemberWithRosterId: %@ signingMember: %@", LOG_TAG, rosterId, signingMember);
+    DDLogVerbose(@"%@ addMembersWithRosterId: %@ signingMember: %@ groupConversation: %@", LOG_TAG, rosterId, signingMember, groupConversation);
 
     if (![self isServiceOn]) {
         complete(TLBaseServiceErrorCodeServiceUnavailable);
@@ -569,23 +590,14 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 
     NSMutableArray<TLMemberIdentity *> *addMembers = [NSMutableArray array];
     TLCryptoService *cryptoService = self.twinlife.cryptoService;
+    BOOL allowEmptyKey = [rosterId.schemaId isEqual:[TLGroupProtocol LEGACY_SCHEMA_ID]];
 
     // Add the group owner (ie, ourselves).
     TLTwincodeOutbound *ownerTwincode = [groupConversation.subject twincodeOutbound];
     if (ownerTwincode) {
-        int64_t permissions = TL_RESTRICT_PERMISSIONS([groupConversation permissions], TL_ALL_PERMISSIONS);
-        TLPublicKeyData *publicKey = [cryptoService getRawPublicKeyWithTwincode:ownerTwincode];
-        if (publicKey) {
-            [addMembers addObject:[[TLMemberIdentity alloc] initWithMemberTwincodeId:ownerTwincode.uuid memberPermission:permissions memberPublicKey:[publicKey publicKey]]];
-        } else if ([rosterId.schemaId isEqual:[TLGroupProtocol LEGACY_SCHEMA_ID]]) {
-            // If this is a legacy secure roster group, add this member with an empty public key.
-            // We must also remove the right for that member to invite other members because it would not be able
-            // to create a valid member signature.
-            if ([TLPermissions hasPermission:TLPermissionTypeInviteMember permissions:permissions]) {
-                permissions = [TLPermissions removePermission:TLPermissionTypeInviteMember permissions:permissions];
-                [[self.twinlife getConversationService] setPermissionsWithSubject:groupConversation.subject memberTwincodeId:ownerTwincode.uuid permissions:permissions];
-            }
-            [addMembers addObject:[[TLMemberIdentity alloc] initWithMemberTwincodeId:ownerTwincode.uuid memberPermission:permissions memberPublicKey:[[NSData alloc] init]]];
+        TLMemberIdentity *owner = [self createMemberIdentityWithCryptoService:cryptoService twincode:ownerTwincode permissions:[groupConversation permissions] allowEmptyKey:allowEmptyKey];
+        if (owner) {
+            [addMembers addObject:owner];
         }
     }
 
@@ -594,21 +606,16 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     for (id<TLGroupMemberConversation> memberConversation in memberConversations) {
         TLTwincodeOutbound *memberTwincode = [memberConversation peerTwincodeOutbound];
         if (memberTwincode) {
-            int64_t permissions = TL_RESTRICT_PERMISSIONS([memberConversation permissions], TL_ALL_PERMISSIONS);
-            TLPublicKeyData *publicKey = [cryptoService getRawPublicKeyWithTwincode:memberTwincode];
-            if (publicKey) {
-                [addMembers addObject:[[TLMemberIdentity alloc] initWithMemberTwincodeId:memberTwincode.uuid memberPermission:permissions memberPublicKey:[publicKey publicKey]]];
-            } else if ([rosterId.schemaId isEqual:[TLGroupProtocol LEGACY_SCHEMA_ID]]) {
-                // If this is a legacy secure roster group, add this member with an empty public key.
-                // We must also remove the right for that member to invite other members because it would not be able
-                // to create a valid member signature.
-                if ([TLPermissions hasPermission:TLPermissionTypeInviteMember permissions:permissions]) {
-                    permissions = [TLPermissions removePermission:TLPermissionTypeInviteMember permissions:permissions];
-                    [[self.twinlife getConversationService] setPermissionsWithSubject:groupConversation.subject memberTwincodeId:memberTwincode.uuid permissions:permissions];
-                }
-                [addMembers addObject:[[TLMemberIdentity alloc] initWithMemberTwincodeId:memberTwincode.uuid memberPermission:permissions memberPublicKey:[[NSData alloc] init]]];
+            TLMemberIdentity *identity = [self createMemberIdentityWithCryptoService:cryptoService twincode:memberTwincode permissions:[memberConversation permissions] allowEmptyKey:allowEmptyKey];
+            if (identity) {
+                [addMembers addObject:identity];
             }
         }
+    }
+
+    if (addMembers.count == 0) {
+        complete(TLBaseServiceErrorCodeSuccess);
+        return;
     }
 
     [self addMembersWithRosterId:rosterId signingMember:signingMember members:addMembers complete:complete];
@@ -700,6 +707,10 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     }
 
     NSData *rawPublicKey = [newPublicKey publicKey];
+    if (!rawPublicKey) {
+        complete(TLBaseServiceErrorCodeNoPublicKey);
+        return;
+    }
     NSData *keyFingerprint = [self createKeyFingerprintWithRosterId:rosterId newKeyId:newKeyId newPublicKey:rawPublicKey];
     if (!keyFingerprint) {
         complete(TLBaseServiceErrorCodeLibraryError);
@@ -766,8 +777,33 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     return [NSData dataWithData:outputStream];
 }
 
+/// Build the roster member identity for a group member from its twincode and group permissions.
+/// A member without public key is accepted only in a legacy secure roster: it is registered with
+/// an empty public key and without the INVITE_MEMBER permission because it cannot sign other
+/// members.  The caller is responsible for applying the same restriction to the group conversation.
+- (nullable TLMemberIdentity *)createMemberIdentityWithCryptoService:(nonnull TLCryptoService *)cryptoService twincode:(nonnull TLTwincodeOutbound *)twincode permissions:(int64_t)permissions allowEmptyKey:(BOOL)allowEmptyKey {
+    DDLogVerbose(@"%@ createMemberIdentityWithCryptoService: %@ twincode: %@ permissions: %lld allowEmptyKey: %d", LOG_TAG, cryptoService, twincode, permissions, allowEmptyKey);
+
+    permissions = TL_RESTRICT_PERMISSIONS(permissions, TL_ALL_PERMISSIONS);
+    TLPublicKeyData *publicKey = [cryptoService getRawPublicKeyWithTwincode:twincode];
+    NSData *rawPublicKey = publicKey ? [publicKey publicKey] : nil;
+    if (rawPublicKey) {
+        return [[TLMemberIdentity alloc] initWithMemberTwincodeId:twincode.uuid memberPermission:permissions memberPublicKey:rawPublicKey];
+    }
+    if (!allowEmptyKey) {
+        return nil;
+    }
+    permissions = [TLPermissions removePermission:TLPermissionTypeInviteMember permissions:permissions];
+    return [[TLMemberIdentity alloc] initWithMemberTwincodeId:twincode.uuid memberPermission:permissions memberPublicKey:[[NSData alloc] init]];
+}
+
 - (void)onCreateRosterWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onCreateRosterWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLOnCreateRosterIQ class]]) {
+        return;
+    }
+    [self receivedBinaryIQ:iq];
 
     TLOnCreateRosterIQ *onCreateRosterIQ = (TLOnCreateRosterIQ *)iq;
 
@@ -789,6 +825,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 - (void)onListRosterWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onListRosterWithIQ: %@", LOG_TAG, iq);
 
+    if (![iq isKindOfClass:[TLOnListRosterIQ class]]) {
+        return;
+    }
+    [self receivedBinaryIQ:iq];
+
     TLOnListRosterIQ *onListRosterIQ = (TLOnListRosterIQ *)iq;
 
     TLSecureRosterPendingRequest *request;
@@ -802,20 +843,42 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     }
 
     TLListRosterPendingRequest *listRequest = (TLListRosterPendingRequest *)request;
-    [self verifyRosterSignaturesWithRosterId:listRequest.rosterId keys:onListRosterIQ.keys];
-    listRequest.complete(TLBaseServiceErrorCodeSuccess, [[TLSecureRoster alloc] initWithRosterId:listRequest.rosterId maxMemberCount:onListRosterIQ.maxMemberCount groups:onListRosterIQ.keys]);
+    TLBaseServiceErrorCode errorCode = [self verifyRosterSignaturesWithRosterId:listRequest.rosterId signingTwincode:listRequest.signingTwincode keys:onListRosterIQ.keys];
+    if (errorCode != TLBaseServiceErrorCodeSuccess) {
+        listRequest.complete(errorCode, nil);
+    } else {
+        listRequest.complete(TLBaseServiceErrorCodeSuccess, [[TLSecureRoster alloc] initWithRosterId:listRequest.rosterId maxMemberCount:onListRosterIQ.maxMemberCount groups:onListRosterIQ.keys]);
+    }
 }
 
-- (void)verifyRosterSignaturesWithRosterId:(nonnull TLRosterId *)rosterId keys:(nonnull NSArray<TLSignedRosterGroup *> *)keys {
-    DDLogVerbose(@"%@ verifyRosterSignaturesWithRosterId: %@", LOG_TAG, rosterId);
+/// Verify the signatures of the roster signature keys and the roster members.  The first key is
+/// the root key and must be self signed: members are verified only when their signing key is.
+/// Returns INVALID_PUBLIC_KEY when the key list is empty or the first key is not self signed and
+/// BAD_SIGNATURE when the root key signature is invalid (members are not verified in that case).
+- (TLBaseServiceErrorCode)verifyRosterSignaturesWithRosterId:(nonnull TLRosterId *)rosterId signingTwincode:(nonnull TLTwincodeOutbound *)signingTwincode keys:(nonnull NSArray<TLSignedRosterGroup *> *)keys {
+    DDLogVerbose(@"%@ verifyRosterSignaturesWithRosterId: %@ signingTwincode: %@", LOG_TAG, rosterId, signingTwincode);
+
+    if (keys.count == 0) {
+        return TLBaseServiceErrorCodeInvalidPublicKey;
+    }
 
     TLCryptoService *cryptoService = self.twinlife.cryptoService;
+    TLPublicKeyData *expectedRootKey = [cryptoService getRawPublicKeyWithTwincode:signingTwincode];
 
     NSMutableDictionary<NSUUID *, TLPublicKeyData *> *validatedKeys = [NSMutableDictionary dictionary];
 
     for (TLSignedRosterGroup *key in keys) {
         TLPublicKeyData *publicKey;
-        if (validatedKeys.count == 0 && [key.keyId isEqual:key.signingKeyId]) {
+        if (validatedKeys.count == 0) {
+            // The root public key must match the public key used by the signing group twincode.
+            if (expectedRootKey == nil) {
+                return TLBaseServiceErrorCodeNoPublicKey;
+            }
+
+            // The root public key must be self signed.
+            if (![key.keyId isEqual:key.signingKeyId] || ![key.keyId isEqual:signingTwincode.uuid] || ![expectedRootKey.publicKey isEqualToData:key.publicKey.publicKey]) {
+                return TLBaseServiceErrorCodeInvalidPublicKey;
+            }
             publicKey = key.publicKey;
         } else {
             publicKey = validatedKeys[key.signingKeyId];
@@ -836,6 +899,9 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 
             if (key.verified) {
                 validatedKeys[key.keyId] = key.publicKey;
+            } else if (validatedKeys.count == 0) {
+                // The root public key has a wrong signature.
+                return TLBaseServiceErrorCodeBadSignature;
             }
         } else {
             key.verified = NO;
@@ -860,10 +926,16 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
             }
         }
     }
+    return TLBaseServiceErrorCodeSuccess;
 }
 
 - (void)onAddMemberRosterWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onAddMemberRosterWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLBinaryErrorPacketIQ class]]) {
+        return;
+    }
+    [self receivedBinaryIQ:iq];
 
     TLBinaryErrorPacketIQ *response = (TLBinaryErrorPacketIQ *)iq;
 
@@ -884,6 +956,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 - (void)onUpdateMemberRosterWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onUpdateMemberRosterWithIQ: %@", LOG_TAG, iq);
 
+    if (![iq isKindOfClass:[TLBinaryErrorPacketIQ class]]) {
+        return;
+    }
+    [self receivedBinaryIQ:iq];
+
     TLBinaryErrorPacketIQ *response = (TLBinaryErrorPacketIQ *)iq;
 
     TLSecureRosterPendingRequest *request;
@@ -902,6 +979,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 
 - (void)onDeleteRosterMemberWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onDeleteRosterMemberWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLBinaryErrorPacketIQ class]]) {
+        return;
+    }
+    [self receivedBinaryIQ:iq];
 
     TLBinaryErrorPacketIQ *response = (TLBinaryErrorPacketIQ *)iq;
 
@@ -922,6 +1004,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 - (void)onAddRosterPublicKeyWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onAddRosterPublicKeyWithIQ: %@", LOG_TAG, iq);
 
+    if (![iq isKindOfClass:[TLBinaryErrorPacketIQ class]]) {
+        return;
+    }
+    [self receivedBinaryIQ:iq];
+
     TLBinaryErrorPacketIQ *response = (TLBinaryErrorPacketIQ *)iq;
 
     TLSecureRosterPendingRequest *request;
@@ -941,6 +1028,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
 - (void)onDeleteRosterWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onDeleteRosterWithIQ: %@", LOG_TAG, iq);
 
+    if (![iq isKindOfClass:[TLBinaryErrorPacketIQ class]]) {
+        return;
+    }
+    [self receivedBinaryIQ:iq];
+
     TLBinaryErrorPacketIQ *response = (TLBinaryErrorPacketIQ *)iq;
 
     TLSecureRosterPendingRequest *request;
@@ -957,8 +1049,10 @@ static TLBinaryPacketIQSerializer *IQ_ON_DELETE_ROSTER_SERIALIZER = nil;
     rosterRequest.complete(response.errorCode);
 }
 
-- (void)onErrorPacketWithIQ:(nonnull TLBinaryErrorPacketIQ *)iq {
-    DDLogVerbose(@"%@ onErrorPacketWithIQ: %@", LOG_TAG, iq);
+- (void)onErrorWithErrorPacket:(nonnull TLBinaryErrorPacketIQ *)iq {
+    DDLogVerbose(@"%@ onErrorWithErrorPacket: %@", LOG_TAG, iq);
+
+    [self receivedBinaryIQ:iq];
 
     TLSecureRosterPendingRequest *request;
     @synchronized(self.pendingRequests) {

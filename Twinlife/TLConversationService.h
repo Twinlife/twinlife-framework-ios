@@ -161,6 +161,7 @@ typedef enum {
     TLDescriptorTypeClearDescriptor,
     TLDescriptorTypePollDescriptor,
     TLDescriptorTypeContactShareDescriptor,
+    TLDescriptorTypePluginDescriptor,
 } TLDescriptorType;
 
 @interface TLDescriptor : NSObject
@@ -334,6 +335,8 @@ typedef enum {
 //
 // Interface: TLPollDescriptor
 //
+
+#define TL_POLL_DESCRIPTOR_MAX_CHOICE 10
 
 @interface TLPollDescriptor : TLDescriptor
 

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -74,6 +74,11 @@
 
 + (nonnull NSUUID *)extractUUIDWithArgs:(nullable NSArray<NSString *> *)args position:(int)position defaultValue:(nonnull NSUUID *)defaultValue;
 
+/// Append a string field to the serialized content: the DESCRIPTOR_FIELD_SEPARATOR and the '\' escape character
+/// are escaped so that the string field can contain any character (file name, poll question and labels, ...).
+/// The string is restored by extractStringWithArgs:position:defaultValue:.  Nothing is appended for a nil value.
++ (void)appendString:(nonnull NSMutableString *)string value:(nullable NSString *)value;
+
 + (nullable TLDescriptor *)extractDescriptorWithContent:(nullable NSData *)content serializerFactory:(nonnull TLSerializerFactory *)serializerFactory timestamps:(nullable NSData *)timestamps twincodeOutboundId:(nonnull NSUUID *)twincodeOutboundId sequenceId:(int64_t)sequenceId createdTimestamp:(int64_t)createdTimestamp;
 
 - (nonnull instancetype)initWithTwincodeOutboundId:(nonnull NSUUID *)twincodeOutboundId sequenceId:(int64_t)sequenceId createdTimestamp:(int64_t)createdTimestamp updatedTimestamp:(int64_t)updatedTimestamp sentTimestamp:(int64_t)sentTimestamp receivedTimestamp:(int64_t)receivedTimestamp readTimestamp:(int64_t)readTimestamp deletedTimestamp:(int64_t)deletedTimestamp peerDeletedTimestamp:(int64_t)peerDeletedTimestamp;
@@ -118,6 +123,9 @@
 - (int64_t)value;
 
 - (TLPermissionType)permission;
+
+/// Get the descriptor code that identifies the descriptor type within the database.
+- (int)descriptorCode;
 
 - (nullable TLDescriptor *)createForwardWithDescriptorId:(nonnull TLDescriptorId *)descriptorId conversationId:(int64_t)conversationId expireTimeout:(int64_t)expireTimeout sendTo:(nullable NSUUID *)sendTo copyAllowed:(BOOL)copyAllowed;
 

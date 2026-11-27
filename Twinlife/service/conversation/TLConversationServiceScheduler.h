@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2019-2025 twinlife SA.
+ *  Copyright (c) 2019-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -103,6 +103,11 @@
 /// Remove the operation.
 - (void)removeOperation:(nonnull TLConversationServiceOperation *)operation;
 
+/// Reset the operation after it was executed on a P2P connection that was closed in the meantime: the packet was not
+/// sent and the operation must be executed again with the next P2P connection.  If a new P2P connection is already
+/// opened, execute the operation immediately.
+- (void)resetOperation:(nonnull TLConversationServiceOperation *)operation connection:(nonnull TLConversationConnection *)connection;
+
 /// Remove the operation and schedule the next execution if necessary for the associated conversation.
 - (void)finishOperation:(nullable TLConversationServiceOperation *)operation connection:(nonnull TLConversationConnection*)connection;
 
@@ -110,6 +115,9 @@
 
 /// Returns YES if the conversation has pending operations.
 - (BOOL)hasOperationsWithConversation:(nonnull TLConversationImpl *)conversation;
+
+/// Delete the conversation: remove its operations and forget its connection.
+- (void)deleteConversationWithConversation:(nonnull TLConversationImpl *)conversation;
 
 /// Remove all operations associated with the conversation.  When a map of descriptors indexed by twincodes is passed,
 /// it indicates a set of descriptors that have been removed and we must remove all operations that are using such past descriptor.

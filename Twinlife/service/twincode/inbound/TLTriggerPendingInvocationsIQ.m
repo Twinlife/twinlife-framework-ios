@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -52,7 +52,7 @@
     if (!triggerPendingInvocationsIQ.filters) {
         [encoder writeInt:0];
     } else {
-        [encoder writeInt:(int)triggerPendingInvocationsIQ.filters.count];
+        [encoder writeLength:(int)triggerPendingInvocationsIQ.filters.count max:32];
         for (NSString *filter in triggerPendingInvocationsIQ.filters) {
             [encoder writeString:filter];
         }

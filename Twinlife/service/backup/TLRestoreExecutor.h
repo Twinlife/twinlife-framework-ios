@@ -21,6 +21,8 @@
 
 - (void)commit;
 
+- (void)requestCancel;
+
 - (void)cancelWithTerminateReason:(TLBackupServiceTerminateReason)terminateReason;
 
 - (void)onTwinlifeOnline;

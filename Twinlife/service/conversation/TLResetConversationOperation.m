@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -14,8 +14,8 @@
 #import "TLResetConversationOperation.h"
 #import "TLResetConversationIQ.h"
 #import "TLTwinlifeImpl.h"
-#import "TLBinaryDecoder.h"
-#import "TLBinaryEncoder.h"
+#import "TLBinaryCompactDecoder.h"
+#import "TLBinaryCompactEncoder.h"
 
 #if 0
 static const int ddLogLevel = DDLogLevelVerbose;
@@ -301,6 +301,7 @@ static const int RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_2 = 2;
     
     self = [super initWithConversationId:conversationId type:TLConversationServiceOperationTypeResetConversation descriptor:nil];
     if (self) {
+        _descriptorId = descriptorId;
         _minSequenceId = minSequenceId;
         _peerMinSequenceId = peerMinSequenceId;
         _resetMembers = resetMembers;
@@ -316,7 +317,7 @@ static const int RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_2 = 2;
     self = [super initWithId:id type:TLConversationServiceOperationTypeResetConversation conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
     if (self) {
         if (content) {
-            TLBinaryDecoder *decoder = [[TLBinaryDecoder alloc] initWithData:content];
+            TLBinaryDecoder *decoder = [[TLBinaryCompactDecoder alloc] initWithData:content];
             
             int schemaVersion = [decoder readInt];
             if (schemaVersion == RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_4) {
@@ -329,7 +330,8 @@ static const int RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_2 = 2;
                     resetMembers = [[NSMutableArray alloc] initWithCapacity:count];
                     while (count > 0) {
                         count--;
-                        NSUUID* memberTwincodeId = [decoder readUUID];
+                        // Before 2026/11, the content was serialized with the non compact encoder and we must still accept it.
+                        NSUUID* memberTwincodeId = [decoder isLegacyUUID] ? [decoder readLegacyUUID] : [decoder readUUID];
                         int64_t memberMinSequenceId = [decoder readLong];
                         [resetMembers addObject:[[TLDescriptorId alloc] initWithTwincodeOutboundId:memberTwincodeId sequenceId:memberMinSequenceId]];
                     }
@@ -337,7 +339,7 @@ static const int RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_2 = 2;
                 }
 
                 if ([decoder readEnum] != 0) {
-                    NSUUID *twincodeOutboundId = [decoder readUUID];
+                    NSUUID *twincodeOutboundId = [decoder isLegacyUUID] ? [decoder readLegacyUUID] : [decoder readUUID];
                     int64_t sequenceId = [decoder readLong];
                     _descriptorId = [[TLDescriptorId alloc] initWithTwincodeOutboundId:twincodeOutboundId sequenceId:sequenceId];
                 }
@@ -374,6 +376,8 @@ static const int RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_2 = 2;
     
     if (self.clearDescriptor) {
         return [self.clearDescriptor createdTimestamp];
+    } else if (self.createdTimestamp == 0) {
+        return self.clearTimestamp;
     } else {
         return self.createdTimestamp;
     }
@@ -381,7 +385,7 @@ static const int RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_2 = 2;
 
 - (nullable NSData *)serialize {
     NSMutableData *content = [[NSMutableData alloc] initWithCapacity:SERIALIZER_BUFFER_DEFAULT_SIZE];
-    TLBinaryEncoder *encoder = [[TLBinaryEncoder alloc] initWithData:content];
+    TLBinaryEncoder *encoder = [[TLBinaryCompactEncoder alloc] initWithData:content];
 
     [encoder writeInt:RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_4];
     [encoder writeLong:self.minSequenceId];
@@ -435,7 +439,9 @@ static const int RESET_CONVERSATION_OPERATION_SCHEMA_VERSION_2 = 2;
             self.clearDescriptor = clearDescriptor;
         }
     }
-    [connection preparePushWithDescriptor:clearDescriptor];
+    if (clearDescriptor && clearDescriptor.sentTimestamp <= 0) {
+        [connection preparePushWithDescriptor:clearDescriptor];
+    }
 
     int64_t requestId = [TLTwinlife newRequestId];
     [self updateWithRequestId:requestId];

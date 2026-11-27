@@ -94,7 +94,6 @@ typedef enum {
     TLPeerConnectionServiceNotificationOperationNotDefined,
     TLPeerConnectionServiceNotificationOperationAudioCall,
     TLPeerConnectionServiceNotificationOperationVideoCall,
-    TLPeerConnectionServiceNotificationOperationVideoBell,
     TLPeerConnectionServiceNotificationOperationPushMessage,
     TLPeerConnectionServiceNotificationOperationPushFile,
     TLPeerConnectionServiceNotificationOperationPushImage,
@@ -174,15 +173,15 @@ typedef enum {
 
 @property BOOL audio;
 @property BOOL video;
-@property BOOL videoBell;
 @property BOOL data;
 @property BOOL group;
 @property BOOL transfer;
+@property BOOL transferTakeCall;    // Only meaningful when transfer is YES: the sender wants to take over our active call.
 @property (nullable) TLVersion *version;
 
-- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video videoBell:(BOOL)videoBell data:(BOOL)data;
+- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video data:(BOOL)data;
 
-- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video videoBell:(BOOL)videoBell data:(BOOL)data group:(BOOL)group transfer:(BOOL)transfer version:(nonnull TLVersion *)version;
+- (nonnull instancetype)initWithAudio:(BOOL)audio video:(BOOL)video data:(BOOL)data group:(BOOL)group transfer:(BOOL)transfer transferTakeCall:(BOOL)transferTakeCall version:(nonnull TLVersion *)version;
 
 @end
 

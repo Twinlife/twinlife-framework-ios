@@ -8,6 +8,7 @@
 
 #import "TLAddRosterMemberIQ.h"
 #import "TLMemberInfo.h"
+#import "TLSecureRosterService.h"
 
 #import "TLDecoder.h"
 #import "TLEncoder.h"
@@ -57,7 +58,7 @@
     
     TLAddRosterMemberIQ *addRosterMemberIQ = (TLAddRosterMemberIQ *)object;
     [encoder writeUUID:addRosterMemberIQ.signingKeyId];
-    [encoder writeInt:(int)addRosterMemberIQ.members.count];
+    [encoder writeLength:(int)addRosterMemberIQ.members.count max:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
     for (TLMemberInfo *member in addRosterMemberIQ.members) {
         [encoder writeUUID:member.memberTwincodeId];
         [encoder writeLong:member.memberPermission];

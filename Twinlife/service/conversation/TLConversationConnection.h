@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -9,7 +9,7 @@
 #import "TLConversationService.h"
 #import "TLPeerConnectionService.h"
 #import "TLSerializer.h"
-#import "TLBaseServiceImpl.h"
+#import "TLBaseService.h"
 #import "TLImageService.h"
 
 //

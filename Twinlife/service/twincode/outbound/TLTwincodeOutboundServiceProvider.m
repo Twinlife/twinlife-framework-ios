@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2025 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -7,6 +7,7 @@
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import <CocoaLumberjack.h>
@@ -87,10 +88,10 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @implementation TLTwincodeOutboundServiceProvider
 
-- (nonnull instancetype)initWithService:(nonnull TLTwincodeOutboundService *)service database:(nonnull TLDatabaseService *)database {
-    DDLogVerbose(@"%@ initWithService: %@ database: %@", LOG_TAG, service, database);
+- (nonnull instancetype)initWithObserver:(nonnull id<TLDatabaseServiceObserver>)observer database:(nonnull TLDatabaseService *)database {
+    DDLogVerbose(@"%@ initWithObserver: %@ database: %@", LOG_TAG, observer, database);
     
-    self = [super initWithService:service database:database sqlCreate:TWINCODE_OUTBOUND_CREATE_TABLE table:TLDatabaseTableTwincodeOutbound];
+    self = [super initWithObserver:observer database:database sqlCreate:TWINCODE_OUTBOUND_CREATE_TABLE table:TLDatabaseTableTwincodeOutbound];
     if (self) {
         self.database.twincodeOutboundFactory = self;
     }
@@ -173,7 +174,7 @@ static const int ddLogLevel = DDLogLevelWarning;
                                       " FROM twincodeOutbound AS twout"
                               " WHERE twout.modificationDate > ?", [NSNumber numberWithLongLong:lastSuspendDate]];
     if (!resultSet) {
-        [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+        [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
         return 0;
     }
     while ([resultSet next]) {
@@ -352,19 +353,26 @@ static const int ddLogLevel = DDLogLevelWarning;
             } else {
                 result = [self.database loadTwincodeOutboundWithId:ident];
             }
-            if (result && (![result isKnown] || flags != result.flags || secretKey)) {
+            if (result) {
+                int currentFlags = result.flags;
                 BOOL isOwner = [result isOwner];
-                // Keep the existing flags if we are owner of the twincode and don't store the public key!
+                int newFlags;
                 if (isOwner) {
-                    flags = result.flags;
+                    // Keep the existing flags if we are owner of the twincode and don't store the public key!
+                    newFlags = currentFlags & ~FLAG_NEED_FETCH;
+                } else {
+                    // Merge with the existing flags: a getTwincode() without public key (ex: after a backup restore)
+                    // or an invitation code must not drop the trust, certification and encryption flags we already have.
+                    newFlags = (currentFlags | flags) & ~FLAG_NEED_FETCH;
                 }
-                flags &= ~FLAG_NEED_FETCH;
-                [self internalUpdateWithTransaction:transaction twincodeOutbound:result attributes:attributes flags:flags previousAttributes:nil modificationDate:modificationDate];
-                if (pubSigningKey && !isOwner) {
-                    [transaction storePublicKeyWithTwincode:result flags:TL_KEY_TYPE_25519 pubSigningKey:pubSigningKey pubEncryptionKey:pubEncryptionKey keyIndex:keyIndex secretKey:secretKey];
+                if (![result isKnown] || newFlags != currentFlags || secretKey) {
+                    [self internalUpdateWithTransaction:transaction twincodeOutbound:result attributes:attributes flags:newFlags previousAttributes:nil modificationDate:modificationDate];
+                    if (pubSigningKey && !isOwner) {
+                        [transaction storePublicKeyWithTwincode:result flags:TL_KEY_TYPE_25519 pubSigningKey:pubSigningKey pubEncryptionKey:pubEncryptionKey keyIndex:keyIndex secretKey:secretKey];
+                    }
+                    [transaction commit];
+                    result.flags = newFlags;
                 }
-                [transaction commit];
-                result.flags = flags;
             }
         } else {
             TLTwincodeOutbound *twincodeOutbound = [transaction storeTwincodeOutboundWithTwincodeId:twincodeId attributes:attributes flags:flags modificationDate:modificationDate refreshPeriod:refreshPeriod refreshDate:0 refreshTimestamp:0];
@@ -388,25 +396,6 @@ static const int ddLogLevel = DDLogLevelWarning;
     return twincodeOutbound;
 }
 
-/// Refresh the twincode in the database when it was changed on the server.  The twincode is associated with the refresh
-/// timestamp and period.  The refresh update is scheduled to be the current date + refresh period.
-- (nullable TLTwincodeOutbound *)refreshTwincodeWithTwincodeId:(long)twincodeId attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes previousAttributes:(nonnull NSMutableArray<TLAttributeNameValue *> *)previousAttributes modificationDate:(int64_t)modificationDate {
-    DDLogVerbose(@"%@ refreshTwincodeWithTwincodeId: %ld attributes: %@ modificationDate: %lld", LOG_TAG, twincodeId, attributes, modificationDate);
-
-    __block TLTwincodeOutbound *result = nil;
-    [self inTransaction:^(TLTransaction *transaction) {
-        TLTwincodeOutbound *twincodeOutbound = [self.database loadTwincodeOutboundWithId:twincodeId];
-        if (!twincodeOutbound) {
-            // This twincode is removed from the database: no need to refresh it.
-            return;
-        }
-        [self internalUpdateWithTransaction:transaction twincodeOutbound:twincodeOutbound attributes:attributes flags:twincodeOutbound.flags previousAttributes:previousAttributes modificationDate:modificationDate];
-        [transaction commit];
-        result = twincodeOutbound;
-    }];
-    return result;
-}
-
 - (int64_t)getRefreshDeadline {
     DDLogVerbose(@"%@ getRefreshDeadline", LOG_TAG);
     
@@ -414,7 +403,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [self inDatabase:^(FMDatabase *database) {
         FMResultSet *resultSet = [database executeQuery:@"SELECT COUNT(*), MIN(refreshDate) FROM twincodeOutbound WHERE refreshPeriod > 0"];
         if (!resultSet) {
-            [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+            [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
             return;
         }
         if ([resultSet next]) {
@@ -443,7 +432,7 @@ static const int ddLogLevel = DDLogLevelWarning;
             FMResultSet *resultSet = [database executeQuery:@"SELECT id, twincodeId, refreshTimestamp"
                                       " FROM twincodeOutbound WHERE refreshPeriod > 0 AND refreshDate < ? LIMIT ?", [NSNumber numberWithLongLong:now], [NSNumber numberWithInt:maxCount]];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[database lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[database lastError] line:__LINE__];
                 return;
             }
             while ([resultSet next]) {
@@ -479,7 +468,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (void)evictTwincode:(nullable TLTwincodeOutbound *)twincodeOutbound twincodeOutboundId:(nullable NSUUID *)twincodeOutboundId {
-    DDLogVerbose(@"%@ evictTwincode: %@ twincodeOutboundId: %@", LOG_TAG, twincodeOutboundId, twincodeOutboundId);
+    DDLogVerbose(@"%@ evictTwincode: %@ twincodeOutboundId: %@", LOG_TAG, twincodeOutbound, twincodeOutboundId);
     
     [self inTransaction:^(TLTransaction *transaction) {
         TLTwincodeOutbound *twincode = twincodeOutbound;
@@ -540,7 +529,7 @@ static const int ddLogLevel = DDLogLevelWarning;
             FMResultSet *resultSet = [transaction executeQuery:@"SELECT flags, creationDate, secretUpdateDate, secret1, secret2"
                                       " FROM secretKeys WHERE id=? AND peerTwincodeId=?", twincodeId, previousPeerId];
             if (!resultSet) {
-                [self.service onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
+                [self.observer onDatabaseErrorWithError:[transaction lastError] line:__LINE__];
                 return;
             }
             if (![resultSet next]) {
@@ -571,7 +560,13 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 - (void)setCertifiedWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound peerTwincode:(nonnull TLTwincodeOutbound *)peerTwincode trustMethod:(TLTrustMethod)trustMethod {
     DDLogVerbose(@"%@ setCertifiedWithTwincode: %@ peerTwincode: %@ trustMethod: %lu", LOG_TAG, twincodeOutbound, peerTwincode, trustMethod);
-    
+
+    // Only the certification processes can mark the relation as certified.
+    if (trustMethod != TLTrustMethodQrCode && trustMethod != TLTrustMethodLink && trustMethod != TLTrustMethodVideo) {
+        DDLogWarn(@"%@ setCertifiedWithTwincode: invalid trust method %lu", LOG_TAG, trustMethod);
+        return;
+    }
+
     [self inTransaction:^(TLTransaction *transaction) {
         NSNumber *twincodeId = [twincodeOutbound.identifier identifierNumber];
         NSNumber *peerId = [peerTwincode.identifier identifierNumber];

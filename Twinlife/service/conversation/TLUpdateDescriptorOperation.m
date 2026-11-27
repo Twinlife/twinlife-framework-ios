@@ -15,8 +15,8 @@
 #import "TLUpdateDescriptorOperation.h"
 #import "TLUpdateDescriptorIQ.h"
 #import "TLTwinlifeImpl.h"
-#import "TLBinaryDecoder.h"
-#import "TLBinaryEncoder.h"
+#import "TLBinaryCompactDecoder.h"
+#import "TLBinaryCompactEncoder.h"
 
 #if 0
 static const int ddLogLevel = DDLogLevelVerbose;
@@ -53,39 +53,41 @@ static const int ddLogLevel = DDLogLevelWarning;
 // Implementation: TLUpdateDescriptorOperation
 //
 
+#define UPDATE_FLAGS_MASK     (TL_UPDATE_MESSAGE | TL_UPDATE_COPY_ALLOWED | TL_UPDATE_EXPIRATION)
+
 @implementation TLUpdateDescriptorOperation
 
 - (nonnull instancetype)initWithConversation:(nonnull TLConversationImpl *)conversation descriptor:(nonnull TLDescriptor *)descriptor updateFlags:(int)updateFlags {
     
-    self = [super initWithConversation:conversation type:TLConversationServiceOperationTypePushObject descriptor:descriptor];
+    self = [super initWithConversation:conversation type:TLConversationServiceOperationTypeUpdateObject descriptor:descriptor];
     if (self) {
         _descriptorImpl = descriptor;
-        _updateFlags = updateFlags;
+        _updateFlags = updateFlags & UPDATE_FLAGS_MASK;
     }
     return self;
 }
 
 - (nonnull instancetype)initWithId:(int64_t)id conversationId:(nonnull TLDatabaseIdentifier *)conversationId creationDate:(int64_t)creationDate descriptorId:(int64_t)descriptorId content:(nullable NSData *)content {
 
-    self = [super initWithId:id type:TLConversationServiceOperationTypePushObject conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
+    self = [super initWithId:id type:TLConversationServiceOperationTypeUpdateObject conversationId:conversationId creationDate:creationDate descriptorId:descriptorId];
     if (self) {
         int updateFlags = 0;
         if (content) {
-            TLBinaryDecoder *decoder = [[TLBinaryDecoder alloc] initWithData:content];
+            TLBinaryDecoder *decoder = [[TLBinaryCompactDecoder alloc] initWithData:content];
             
             int schemaVersion = [decoder readInt];
             if (schemaVersion == 1) {
                 updateFlags = [decoder readInt];
             }
         }
-        _updateFlags = updateFlags;
+        _updateFlags = updateFlags & UPDATE_FLAGS_MASK;
     }
     return self;
 }
 
 - (nullable NSData *)serialize {
     NSMutableData *content = [[NSMutableData alloc] initWithCapacity:SERIALIZER_BUFFER_DEFAULT_SIZE];
-    TLBinaryEncoder *encoder = [[TLBinaryEncoder alloc] initWithData:content];
+    TLBinaryEncoder *encoder = [[TLBinaryCompactEncoder alloc] initWithData:content];
 
     [encoder writeInt:1];
     [encoder writeInt:self.updateFlags];
@@ -97,8 +99,8 @@ static const int ddLogLevel = DDLogLevelWarning;
 
     TLDescriptor *descriptor = self.descriptorImpl;
     if (!descriptor) {
-        TLDescriptor *descriptor = [connection loadDescriptorWithId:self.descriptor];
-        if (!descriptor || ![descriptor isKindOfClass:[TLObjectDescriptor class]]) {
+        descriptor = [connection loadDescriptorWithId:self.descriptor];
+        if (!descriptor) {
             return TLBaseServiceErrorCodeExpired;
         }
         self.descriptorImpl = descriptor;

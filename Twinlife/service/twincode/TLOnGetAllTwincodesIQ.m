@@ -7,6 +7,7 @@
  */
 
 #import "TLOnGetAllTwincodesIQ.h"
+#import "TLTwincode.h"
 
 #import "TLDecoder.h"
 #import "TLEncoder.h"
@@ -62,13 +63,13 @@
 
     NSMutableDictionary<NSUUID *, NSArray<TLTwincodeInfo *> *> * twincodeIdsBySchema = [NSMutableDictionary dictionary];
     
-    int nbSchemas = [decoder readInt];
+    int nbSchemas = [decoder readLength:32];
     
     for (int i=0; i < nbSchemas; i++) {
         NSMutableArray<TLTwincodeInfo *> *twincodeInfos = [NSMutableArray array];
         
         NSUUID *schemaId = [decoder readUUID];
-        int nbTwincodeIds = [decoder readInt];
+        int nbTwincodeIds = [decoder readLength:TL_TWINCODE_MAX_TWINCODES];
         for (int j = 0; j < nbTwincodeIds; j++) {
             NSUUID *twincodeFactoryId = [decoder readUUID];
             NSUUID *twincodeOutboundId = [decoder readUUID];

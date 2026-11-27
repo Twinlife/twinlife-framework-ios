@@ -8,6 +8,7 @@
 
 #import "TLPushPollIQ.h"
 #import "TLPollDescriptorImpl.h"
+#import "TLConversationService.h"
 #import "TLSerializerFactory.h"
 
 #import "TLDecoder.h"
@@ -71,7 +72,7 @@
     [encoder writeBoolean:pollDescriptor.copyAllowed];
     [encoder writeString:pollDescriptor.question];
     
-    [encoder writeInt:(int)pollDescriptor.choices.count];
+    [encoder writeLength:(int)pollDescriptor.choices.count max:TL_POLL_DESCRIPTOR_MAX_CHOICE];
     for (TLChoice *choice in pollDescriptor.choices) {
         [encoder writeInt:choice.position];
         [encoder writeString:choice.label];
@@ -93,7 +94,7 @@
     BOOL copyAllowed = [decoder readBoolean];
     NSString *question = [decoder readString];
     
-    int nbChoices = [decoder readInt];
+    int nbChoices = [decoder readLength:TL_POLL_DESCRIPTOR_MAX_CHOICE];
     NSMutableArray<TLChoice *> *choices = [NSMutableArray arrayWithCapacity:nbChoices];
     for (int i = 0; i < nbChoices; i++) {
         int position = [decoder readInt];

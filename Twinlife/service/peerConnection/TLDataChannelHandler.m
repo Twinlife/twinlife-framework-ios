@@ -56,14 +56,14 @@ static const int ddLogLevel = DDLogLevelWarning;
         TLSessionUpdateIQ *iq = (TLSessionUpdateIQ *)[[TLPeerCallService IQ_SESSION_UPDATE_SERIALIZER] deserializeWithSerializerFactory:peerConnectionService.twinlife.serializerFactory decoder:binaryDecoder];
         [peerConnectionService incrementStatWithPeerConnectionId:peerConnectionId statType:TLPeerConnectionServiceStatTypeIqReceiveSetCount];
 
-        [TLDataChannelHandler onSessionUpdateWithIQ:iq peerConnectionService:peerConnectionService];
+        [TLDataChannelHandler onSessionUpdateWithIQ:iq peerConnectionService:peerConnectionService peerConnectionId:peerConnectionId];
         return YES;
 
     } else if ([[TLPeerCallService IQ_TRANSPORT_INFO_SERIALIZER].schemaId isEqual:key.schemaId]) {
         TLTransportInfoIQ *iq = (TLTransportInfoIQ *)[[TLPeerCallService IQ_TRANSPORT_INFO_SERIALIZER] deserializeWithSerializerFactory:peerConnectionService.twinlife.serializerFactory decoder:binaryDecoder];
         [peerConnectionService incrementStatWithPeerConnectionId:peerConnectionId statType:TLPeerConnectionServiceStatTypeIqReceiveSetCount];
 
-        [TLDataChannelHandler onTransportInfoWithIQ:iq peerConnectionService:peerConnectionService];
+        [TLDataChannelHandler onTransportInfoWithIQ:iq peerConnectionService:peerConnectionService peerConnectionId:peerConnectionId];
         return YES;
 
     } else if ([[TLPeerCallService IQ_ON_TRANSPORT_INFO_SERIALIZER].schemaId isEqual:key.schemaId]) {
@@ -74,7 +74,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         return YES;
 
     } else if ([[TLPeerCallService IQ_ON_SESSION_UPDATE_SERIALIZER].schemaId isEqual:key.schemaId]) {
-        TLTransportInfoIQ *iq = (TLTransportInfoIQ *)[[TLPeerCallService IQ_ON_TRANSPORT_INFO_SERIALIZER] deserializeWithSerializerFactory:peerConnectionService.twinlife.serializerFactory decoder:binaryDecoder];
+        TLBinaryErrorPacketIQ *iq = (TLBinaryErrorPacketIQ *)[[TLPeerCallService IQ_ON_SESSION_UPDATE_SERIALIZER] deserializeWithSerializerFactory:peerConnectionService.twinlife.serializerFactory decoder:binaryDecoder];
         [peerConnectionService incrementStatWithPeerConnectionId:peerConnectionId statType:TLPeerConnectionServiceStatTypeIqReceiveSetCount];
 
         [TLDataChannelHandler onAckSDPWithIQ:iq peerConnectionService:peerConnectionService peerConnectionId:peerConnectionId];
@@ -96,10 +96,10 @@ static const int ddLogLevel = DDLogLevelWarning;
         // Register the binary IQ handlers for the responses.
         __weak TLDataChannelHandler *handler = self;
         [self addPacketListener:[TLPeerCallService IQ_SESSION_UPDATE_SERIALIZER] listener:^(TLBinaryPacketIQ * iq) {
-            [TLDataChannelHandler onSessionUpdateWithIQ:iq peerConnectionService:peerConnectionService];
+            [TLDataChannelHandler onSessionUpdateWithIQ:iq peerConnectionService:peerConnectionService peerConnectionId:handler.peerConnectionId];
         }];
         [self addPacketListener:[TLPeerCallService IQ_TRANSPORT_INFO_SERIALIZER] listener:^(TLBinaryPacketIQ * iq) {
-            [TLDataChannelHandler onTransportInfoWithIQ:iq peerConnectionService:peerConnectionService];
+            [TLDataChannelHandler onTransportInfoWithIQ:iq peerConnectionService:peerConnectionService peerConnectionId:handler.peerConnectionId];
         }];
         [self addPacketListener:[TLPeerCallService IQ_ON_SESSION_UPDATE_SERIALIZER] listener:^(TLBinaryPacketIQ * iq) {
             [TLDataChannelHandler onAckSDPWithIQ:iq peerConnectionService:peerConnectionService peerConnectionId:handler.peerConnectionId];
@@ -181,7 +181,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     return YES;
 }
 
-+ (void)onSessionUpdateWithIQ:(nonnull TLBinaryPacketIQ *)iq peerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService {
++ (void)onSessionUpdateWithIQ:(nonnull TLBinaryPacketIQ *)iq peerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService peerConnectionId:(nullable NSUUID *)peerConnectionId {
     DDLogVerbose(@"%@ onSessionUpdateWithIQ: %@", LOG_TAG, iq);
     
     if (![iq isKindOfClass:[TLSessionUpdateIQ class]]) {
@@ -189,7 +189,10 @@ static const int ddLogLevel = DDLogLevelWarning;
     }
     TLSessionUpdateIQ *sessionUpdateIQ = (TLSessionUpdateIQ *)iq;
 
-    // Send the ACK immediately.
+    // Send the ACK immediately if the sessionId is correct (otherwise, drop).
+    if (![sessionUpdateIQ.sessionId isEqual:peerConnectionId]) {
+        return;
+    }
     TLBinaryErrorPacketIQ *ackIq = [[TLBinaryErrorPacketIQ alloc] initWithSerializer:[TLPeerCallService IQ_ON_SESSION_UPDATE_SERIALIZER] requestId:iq.requestId errorCode:TLBaseServiceErrorCodeSuccess];
     [peerConnectionService sendPacketWithPeerConnectionId:sessionUpdateIQ.sessionId statType:TLPeerConnectionServiceStatTypeIqResultSdpSessionUpdate iq:ackIq];
     
@@ -200,15 +203,18 @@ static const int ddLogLevel = DDLogLevelWarning;
     [peerConnectionService onSessionUpdateWithSessionId:sessionUpdateIQ.sessionId updateType:type sdp:sdp sequenceId:sequenceId];
 }
 
-+ (void)onTransportInfoWithIQ:(nonnull TLBinaryPacketIQ *)iq peerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService {
++ (void)onTransportInfoWithIQ:(nonnull TLBinaryPacketIQ *)iq peerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService peerConnectionId:(nullable NSUUID *)peerConnectionId {
     DDLogVerbose(@"%@ onTransportInfoWithIQ: %@", LOG_TAG, iq);
     
     if (![iq isKindOfClass:[TLTransportInfoIQ class]]) {
         return;
     }
     
-    // Send the ACK immediately.
+    // Send the ACK immediately if the sessionId is correct (otherwise, drop).
     TLTransportInfoIQ *transportInfoIQ = (TLTransportInfoIQ *)iq;
+    if (![transportInfoIQ.sessionId isEqual:peerConnectionId]) {
+        return;
+    }
     TLBinaryErrorPacketIQ *ackIq = [[TLBinaryErrorPacketIQ alloc] initWithSerializer:[TLPeerCallService IQ_ON_TRANSPORT_INFO_SERIALIZER] requestId:iq.requestId errorCode:TLBaseServiceErrorCodeSuccess];
     [peerConnectionService sendPacketWithPeerConnectionId:transportInfoIQ.sessionId statType:TLPeerConnectionServiceStatTypeIqResultSdpTransportInfo iq:ackIq];
     
@@ -216,7 +222,7 @@ static const int ddLogLevel = DDLogLevelWarning;
     [peerConnectionService onTransportInfoWithSessionId:transportInfoIQ.sessionId sdp:sdp];
 }
 
-+ (void)onAckSDPWithIQ:(nonnull TLBinaryPacketIQ *)iq peerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService peerConnectionId:(nonnull NSUUID *)peerConnectionId {
++ (void)onAckSDPWithIQ:(nonnull TLBinaryPacketIQ *)iq peerConnectionService:(nonnull TLPeerConnectionService *)peerConnectionService peerConnectionId:(nullable NSUUID *)peerConnectionId {
     DDLogVerbose(@"%@ onAckSDPWithIQ: %@", LOG_TAG, iq);
 
     [peerConnectionService ackPacketWithPeerConnectionId:peerConnectionId requestId:iq.requestId];

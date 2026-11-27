@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -8,6 +8,7 @@
  */
 
 #import "TLOnRefreshTwincodeIQ.h"
+#import "TLTwincode.h"
 
 #import "TLDecoder.h"
 #import "TLEncoder.h"
@@ -85,7 +86,7 @@
     TLBinaryPacketIQ *iq = (TLBinaryPacketIQ *)[super deserializeWithSerializerFactory:serializerFactory decoder:decoder];
 
     int64_t timestamp = [decoder readLong];
-    int deleteCount = [decoder readInt];
+    int deleteCount = [decoder readLength:TL_TWINCODE_MAX_REFRESH_TWINCODES];
     NSMutableArray<NSUUID *> *deleteTwincodeList = nil;
     if (deleteCount > 0) {
         deleteTwincodeList = [[NSMutableArray alloc] initWithCapacity:deleteCount];
@@ -94,7 +95,7 @@
             deleteCount--;
         }
     }
-    int updateCount = [decoder readInt];
+    int updateCount = [decoder readLength:TL_TWINCODE_MAX_REFRESH_TWINCODES];
     NSMutableArray<TLRefreshTwincodeInfo *> *updateTwincodeList;
     if (updateCount > 0) {
         updateTwincodeList = [[NSMutableArray alloc] initWithCapacity:updateCount];

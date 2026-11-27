@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -60,7 +60,7 @@
     
     TLBinaryPacketIQ *iq = (TLBinaryPacketIQ *)[super deserializeWithSerializerFactory:serializerFactory decoder:decoder];
     
-    int size = [decoder readInt];
+    int size = [decoder readLength:4096];
     NSMutableArray<TLBackupInfo *> *backups = [[NSMutableArray alloc] initWithCapacity:size];
 
     for (int i = 0; i < size; i++) {

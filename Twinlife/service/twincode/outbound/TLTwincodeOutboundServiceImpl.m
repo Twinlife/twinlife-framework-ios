@@ -54,9 +54,9 @@ static const int ddLogLevel = DDLogLevelVerbose;
 static const int ddLogLevel = DDLogLevelWarning;
 #endif
 
-#define TWINCODE_OUTBOUND_SERVICE_VERSION @"2.2.1"
+#define TWINCODE_OUTBOUND_SERVICE_VERSION @"2.3.1"
 
-#define MAX_REFRESH_TWINCODES    20
+#define MIN_REFRESH_DELAY        (30 * 60 * 1000LL) // Minimum delay between two refresh requests (30 mn, see Bug #4952).
 
 #define TWINLIFE_NAME                       @"twincode"
 #define TWINLIFE_SERVICE_NAME               @"outbound"
@@ -75,6 +75,8 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define ON_GET_INVITATION_CODE_SCHEMA_ID    @"a16cf169-81dd-4a47-8787-5856f409e017"
 #define GET_ALL_TWINCODES_SCHEMA_ID         @"0e83785c-350e-43c4-a683-2751f7fe869b"
 #define ON_GET_ALL_TWINCODES_SCHEMA_ID      @"ca422038-7ae9-4dd3-829d-f8107b817f9a"
+#define DELETE_INVITATION_CODE_SCHEMA_ID    @"d9fee7d3-a5e1-42ff-91bc-e6861394a5cb"
+#define ON_DELETE_INVITATION_CODE_SCHEMA_ID @"9fa5f8a7-af1c-4b45-9c20-b8febeb690ed"
 
 static TLBinaryPacketIQSerializer *IQ_GET_TWINCODE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_GET_TWINCODE_SERIALIZER = nil;
@@ -90,6 +92,8 @@ static TLBinaryPacketIQSerializer *IQ_GET_INVITATION_CODE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_GET_INVITATION_CODE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_GET_ALL_TWINCODES_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_DELETE_INVITATION_CODE_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_ON_DELETE_INVITATION_CODE_SERIALIZER = nil;
 
 //
 // Interface: TLTwincodeOutboundJob
@@ -115,8 +119,14 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 @property (readonly, nonnull) TLCryptoService *cryptoService;
 @property BOOL enableTwincodeRefresh;
 @property (weak) TLJobId *refreshJobId;
+@property int64_t previousRefreshDate;
 
 - (void)runRefreshJob;
+
+- (void)updateRefreshJob;
+
+- (BOOL)verifyRefreshSignatureWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound refreshInfo:(nonnull TLRefreshTwincodeInfo *)refreshInfo;
+- (void)deleteTwincode:(nullable TLTwincodeOutbound *)twincodeOutbound twincodeOutboundId:(nullable NSUUID *)twincodeOutboundId;
 
 @end
 
@@ -309,7 +319,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 }
 
 - (nonnull NSMutableArray<TLAttributeNameValue *> *)getAttributes:(nullable NSArray<TLAttributeNameValue *> *)update deleteAttributeNames:(nullable NSArray<NSString *> *)deleteAttributeNames {
-    DDLogVerbose(@"%@ getAttributes: %@ modificationDate: %@", LOG_TAG, update, deleteAttributeNames);
+    DDLogVerbose(@"%@ getAttributes: %@ deleteAttributeNames: %@", LOG_TAG, update, deleteAttributeNames);
     
     NSMutableArray<TLAttributeNameValue *> *attributes;
     @synchronized (self) {
@@ -398,7 +408,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
 - (BOOL)isOwner {
     
-    return self.flags & FLAG_OWNER;
+    return (self.flags & FLAG_OWNER) != 0;
 }
 
 - (TLTrustMethod)trustMethod {
@@ -451,8 +461,12 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
 
 - (nonnull id)copyWithZone:(nullable NSZone *)zone {
-    NSArray<TLAttributeNameValue *> *attributes = [self getAttributes:nil deleteAttributeNames:nil];
-    return [[TLTwincodeOutbound alloc] initWithIdentifier:self.identifier twincodeId:self.uuid attributes:attributes flags:self.flags modificationDate:self.modificationDate];
+
+    // Copy every field, including the avatar and creation date which are not part of the attribute list.
+    @synchronized (self) {
+        NSData *content = [TLBinaryCompactEncoder serializeWithAttributes:self.attributes];
+        return [[TLTwincodeOutbound alloc] initWithIdentifier:self.databaseId twincodeId:self.uuid name:self.name description:self.twincodeDescription avatarId:self.avatarId capabilities:self.capabilities content:content creationDate:self.creationDate modificationDate:self.modificationDate flags:self.flags];
+    }
 }
 
 @end
@@ -599,6 +613,24 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 @end
 
 //
+// Implementation: TLDeleteInvitationCodePendingRequest
+//
+
+@implementation TLDeleteInvitationCodePendingRequest
+
+-(nonnull instancetype)initWithConsumer:(nonnull TLDeleteInvitationCodeConsumer)consumer {
+    DDLogVerbose(@"%@ initWithConsumer", LOG_TAG);
+
+    self = [super init];
+    if (self) {
+        _consumer = consumer;
+    }
+    return self;
+}
+
+@end
+
+//
 // Implementation: TLGetAllTwincodesPendingRequest
 //
 
@@ -665,6 +697,9 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     IQ_GET_ALL_TWINCODES_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:GET_ALL_TWINCODES_SCHEMA_ID schemaVersion:1];
     IQ_ON_GET_ALL_TWINCODES_SERIALIZER = [[TLOnGetAllTwincodesIQSerializer alloc] initWithSchema:ON_GET_ALL_TWINCODES_SCHEMA_ID schemaVersion:1];
+
+    IQ_DELETE_INVITATION_CODE_SERIALIZER = [[TLGetInvitationCodeIQSerializer alloc] initWithSchema:DELETE_INVITATION_CODE_SCHEMA_ID schemaVersion:1];
+    IQ_ON_DELETE_INVITATION_CODE_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_DELETE_INVITATION_CODE_SCHEMA_ID schemaVersion:1];
 }
 
 + (nonnull NSString *)VERSION {
@@ -677,7 +712,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     
     self = [super initWithTwinlife:twinlife];
     
-    _serviceProvider = [[TLTwincodeOutboundServiceProvider alloc] initWithService:self database:twinlife.databaseService];
+    _serviceProvider = [[TLTwincodeOutboundServiceProvider alloc] initWithObserver:self database:twinlife.databaseService];
     _twincodeJob = [[TLTwincodeOutboundJob alloc] initWithService:self];
     _pendingRequests = [[NSMutableDictionary alloc] init];
     _serializerFactory = twinlife.serializerFactory;
@@ -705,6 +740,9 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     }];
     [twinlife addPacketListener:IQ_ON_GET_ALL_TWINCODES_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
         [self onGetAllTwincodesWithIQ:iq];
+    }];
+    [twinlife addPacketListener:IQ_ON_DELETE_INVITATION_CODE_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
+        [self onDeleteInvitationCodeWithIQ:iq];
     }];
     
     
@@ -808,7 +846,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     NSNumber *requestId = [TLBaseService newRequestId];
     @synchronized(self) {
-        self.pendingRequests[requestId] = [[TLGetTwincodePendingRequest alloc] initWithTwincodeId:twincodeOutboundId refreshPeriod:0 publicKey:publicKey keyIndex:keyIndex secretKey:secretKey trustMethod:trustMethod complete:block];
+        self.pendingRequests[requestId] = [[TLGetTwincodePendingRequest alloc] initWithTwincodeId:twincodeOutboundId refreshPeriod:TL_REFRESH_PERIOD publicKey:publicKey keyIndex:keyIndex secretKey:secretKey trustMethod:trustMethod complete:block];
     }
 
     TLGetTwincodeIQ *iq = [[TLGetTwincodeIQ alloc] initWithSerializer:IQ_GET_TWINCODE_SERIALIZER requestId:requestId.longLongValue twincodeId:twincodeOutboundId];
@@ -878,7 +916,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
         self.pendingRequests[requestId] = [[TLUpdateTwincodePendingRequest alloc] initWithTwincode:twincodeOutbound attributes:attributes isSigned:isSigned complete:block];
     }
 
-    TLUpdateTwincodeIQ *iq = [[TLUpdateTwincodeIQ alloc] initWithSerializer:IQ_UPDATE_TWINCODE_SERIALIZER requestId:requestId.longLongValue twincodeId:twincodeOutbound.uuid attributes:attributes deleteAttributeNames:nil signature:signature];
+    TLUpdateTwincodeIQ *iq = [[TLUpdateTwincodeIQ alloc] initWithSerializer:IQ_UPDATE_TWINCODE_SERIALIZER requestId:requestId.longLongValue twincodeId:twincodeOutbound.uuid attributes:attributes deleteAttributeNames:deleteAttributeNames signature:signature];
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
@@ -951,6 +989,21 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     [self.serviceProvider evictTwincode:twincodeOutbound twincodeOutboundId:nil];
 }
 
+- (void)deleteTwincode:(nullable TLTwincodeOutbound *)twincodeOutbound twincodeOutboundId:(nullable NSUUID *)twincodeOutboundId {
+    DDLogVerbose(@"%@: deleteTwincode: %@ twincodeOutboundId: %@", LOG_TAG, twincodeOutbound, twincodeOutboundId);
+
+    // The server reported that the twincode does not exist anymore (not found or expired):
+    // remove it from the local database with its conversations so that the relation is seen as dead.
+    TLTwincodeOutbound *twincode = twincodeOutbound;
+    if (!twincode && twincodeOutboundId) {
+        twincode = [self.serviceProvider loadTwincodeWithTwincodeId:twincodeOutboundId];
+    }
+    if (!twincode) {
+        return;
+    }
+    [self.serviceProvider deleteTwincode:[twincode.identifier identifierNumber]];
+}
+
 - (void)createAuthenticateURIWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLTwincodeURI *_Nullable twincodeUri))block  {
     DDLogVerbose(@"%@ createAuthenticateURIWithTwincode: %@", LOG_TAG, twincodeOutbound);
     
@@ -962,6 +1015,10 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     // Convert the Base64URL hash to hexadecimal label.
     NSRange pos = [result.signature rangeOfString:@"."];
+    if (pos.location == NSNotFound) {
+        block(TLBaseServiceErrorCodeLibraryError, nil);
+        return;
+    }
     NSString *signature = [result.signature substringToIndex:pos.location];
     signature = [[signature stringByReplacingOccurrencesOfString:@"_" withString:@"/"] stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
     NSData *decodedData = [[NSData alloc] initWithBase64EncodedData:[[signature stringByAppendingString:@"="] dataUsingEncoding:NSUTF8StringEncoding] options:0];
@@ -1210,7 +1267,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
             block(TLBaseServiceErrorCodeItemNotFound, nil);
             return;
         }
-        NSString *value = [path substringToIndex:TLTwincodeURI.CALL_PATH.length];
+        NSString *value = [path substringFromIndex:TLTwincodeURI.CALL_PATH.length];
         twincodeId = [NSUUID toUUID:value];
         label = value;
     } else if (path && [path hasPrefix:TLTwincodeURI.SPACE_PATH]) {
@@ -1219,7 +1276,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
             return;
         }
         kind = TLTwincodeURIKindSpaceCard;
-        NSString *value = [path substringToIndex:TLTwincodeURI.SPACE_PATH.length];
+        NSString *value = [path substringFromIndex:TLTwincodeURI.SPACE_PATH.length];
         twincodeId = [NSUUID toUUID:value];
         label = value;
     } else {
@@ -1329,6 +1386,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 - (void)createInvitationCodeWithTwincodeOutbound:(nonnull TLTwincodeOutbound *)twincodeOutbound validityPeriod:(int)validityPeriod withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLInvitationCode *_Nullable invitationCode))block {
     DDLogVerbose(@"%@ createInvitationCodeWithTwincodeOutbound: %@ validityPeriod:%d", LOG_TAG, twincodeOutbound, validityPeriod);
 
+    if (!self.serviceOn) {
+        block(TLBaseServiceErrorCodeServiceUnavailable, nil);
+        return;
+    }
+
     int64_t requestId = [TLTwinlife newRequestId];
     NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
     @synchronized (self) {
@@ -1345,6 +1407,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 - (void)getInvitationCodeWithCode:(nonnull NSString *)code withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, TLTwincodeOutbound *_Nullable twincodeOutbound, NSString *_Nullable publicKey))block {
     DDLogVerbose(@"%@ getInvitationCodeWithCode: %@", LOG_TAG, code);
 
+    if (!self.serviceOn) {
+        block(TLBaseServiceErrorCodeServiceUnavailable, nil, nil);
+        return;
+    }
+
     int64_t requestId = [TLTwinlife newRequestId];
     NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
     @synchronized (self) {
@@ -1352,7 +1419,27 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     }
     
     TLGetInvitationCodeIQ *iq = [[TLGetInvitationCodeIQ alloc] initWithSerializer:IQ_GET_INVITATION_CODE_SERIALIZER requestId:requestId code:code];
-    
+
+    [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
+}
+
+- (void)deleteInvitationCodeWithCode:(nonnull NSString *)code withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode))block {
+    DDLogVerbose(@"%@ deleteInvitationCodeWithCode: %@", LOG_TAG, code);
+
+    if (!self.serviceOn) {
+        block(TLBaseServiceErrorCodeServiceUnavailable);
+        return;
+    }
+
+    int64_t requestId = [TLTwinlife newRequestId];
+    NSNumber *lRequestId = [NSNumber numberWithLongLong:requestId];
+    @synchronized (self) {
+        self.pendingRequests[lRequestId] = [[TLDeleteInvitationCodePendingRequest alloc] initWithConsumer:block];
+    }
+
+    // The delete request has the same content as the get request: only the schema id differs.
+    TLGetInvitationCodeIQ *iq = [[TLGetInvitationCodeIQ alloc] initWithSerializer:IQ_DELETE_INVITATION_CODE_SERIALIZER requestId:requestId code:code];
+
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
@@ -1415,7 +1502,13 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
         
         NSData *pubKey = nil;
         NSData *encryptKey = nil;
-        if (signature && getRequest.publicKey) {
+        if (getRequest.publicKey) {
+            if (!signature) {
+                if (getRequest.complete) {
+                    getRequest.complete(TLBaseServiceErrorCodeBadSignature, nil);
+                }
+                return;
+            }
             TLVerifyResult *result = [self.cryptoService verifyWithPublicKey:getRequest.publicKey twincodeId:getRequest.twincodeId attributes:onGetTwincodeIQ.attributes signature:signature];
             if (result.errorCode != TLBaseServiceErrorCodeSuccess) {
                 if (getRequest.complete) {
@@ -1431,9 +1524,15 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
         if (getRequest.complete) {
             getRequest.complete(twincodeOutbound ? TLBaseServiceErrorCodeSuccess : TLBaseServiceErrorCodeNoStorageSpace, twincodeOutbound);
         }
-    } else {
+    } else if ([request isKindOfClass:[TLRefreshTwincodePendingRequest class]]) {
         TLRefreshTwincodePendingRequest *refreshRequest = (TLRefreshTwincodePendingRequest *) request;
         if (!refreshRequest.twincodeOutbound) {
+            return;
+        }
+        if (refreshRequest.twincodeOutbound.isSigned && !signature) {
+            if (refreshRequest.complete) {
+                refreshRequest.complete(TLBaseServiceErrorCodeBadSignature, nil);
+            }
             return;
         }
         if (signature) {
@@ -1467,14 +1566,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     TLOnUpdateTwincodeIQ *onUpdateTwincodeIQ = (TLOnUpdateTwincodeIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLUpdateTwincodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLUpdateTwincodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLUpdateTwincodePendingRequest class]]) {
+        return;
+    }
+    TLUpdateTwincodePendingRequest *request = (TLUpdateTwincodePendingRequest *)pendingRequest;
     if (!request.twincode || !request.attributes) {
         return;
     }
@@ -1495,14 +1598,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     TLOnRefreshTwincodeIQ *onRefreshTwincodeIQ = (TLOnRefreshTwincodeIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLRefreshTwincodesPendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLRefreshTwincodesPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLRefreshTwincodesPendingRequest class]]) {
+        return;
+    }
+    TLRefreshTwincodesPendingRequest *request = (TLRefreshTwincodesPendingRequest *)pendingRequest;
     if (!request.refreshList) {
         return;
     }
@@ -1524,17 +1631,28 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     // Update the twincodes.
     NSMutableArray<TLRefreshTwincodeInfo *> *updateList = onRefreshTwincodeIQ.updateTwincodeList;
     if (updateList) {
-        for (TLRefreshTwincodeInfo *twincodeId in updateList) {
-            NSNumber *databaseId = request.refreshList[twincodeId.twincodeOutboundId];
+        for (TLRefreshTwincodeInfo *refreshInfo in updateList) {
+            NSUUID *twincodeOutboundId = refreshInfo.twincodeOutboundId;
+            if (request.refreshList[twincodeOutboundId] == nil) {
+                continue;
+            }
+            [request.refreshList removeObjectForKey:twincodeOutboundId];
 
-            [request.refreshList removeObjectForKey:twincodeId.twincodeOutboundId];
-            if (databaseId == nil) {
+            TLTwincodeOutbound *twincodeOutbound = [self.serviceProvider loadTwincodeWithTwincodeId:twincodeOutboundId];
+            if (!twincodeOutbound) {
+                // This twincode was removed from the database: no need to refresh it.
+                continue;
+            }
+
+            // Ignore the attributes when the signature does not match: the twincode keeps its
+            // old refresh timestamp and the update is proposed again by the server at the next refresh.
+            if (![self verifyRefreshSignatureWithTwincode:twincodeOutbound refreshInfo:refreshInfo]) {
                 continue;
             }
 
             NSMutableArray<TLAttributeNameValue *> *previousAttributes = [[NSMutableArray alloc] init];
-            TLTwincodeOutbound *twincodeOutbound = [self.serviceProvider refreshTwincodeWithTwincodeId:databaseId.longValue attributes:twincodeId.attributes previousAttributes:previousAttributes modificationDate:timestamp];
-            
+            [self.serviceProvider refreshTwincodeWithTwincode:twincodeOutbound attributes:refreshInfo.attributes previousAttributes:previousAttributes modificationDate:timestamp];
+
             for (id<TLBaseServiceDelegate> delegate in self.delegates) {
                 if ([delegate respondsToSelector:@selector(onRefreshTwincodeWithTwincode:previousAttributes:)]) {
                     dispatch_async([self.twinlife twinlifeQueue], ^{
@@ -1551,6 +1669,25 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     [self updateRefreshJob];
 }
 
+/// Verify the signature of the attributes received for a twincode by the periodic refresh.
+/// Same rules as the explicit refreshTwincodeWithTwincode: the signature is checked when the server sends one
+/// and the check is skipped when we don't have the public key yet.
+- (BOOL)verifyRefreshSignatureWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound refreshInfo:(nonnull TLRefreshTwincodeInfo *)refreshInfo {
+    DDLogVerbose(@"%@ verifyRefreshSignatureWithTwincode: %@", LOG_TAG, twincodeOutbound);
+
+    if (!refreshInfo.signature) {
+        return ![twincodeOutbound isSigned];
+    }
+
+    TLVerifyResult *result = [self.cryptoService verifyWithTwincode:twincodeOutbound attributes:refreshInfo.attributes signature:refreshInfo.signature];
+    if (result.errorCode == TLBaseServiceErrorCodeSuccess || result.errorCode == TLBaseServiceErrorCodeNoPublicKey) {
+        return YES;
+    }
+
+    DDLogWarn(@"%@ Refresh of twincode %@ rejected: %d", LOG_TAG, twincodeOutbound.uuid, result.errorCode);
+    return NO;
+}
+
 - (void)onInvokeTwincodeWithIQ:(nonnull TLBinaryPacketIQ *)iq {
     DDLogVerbose(@"%@ onInvokeTwincodeWithIQ: %@", LOG_TAG, iq);
 
@@ -1562,14 +1699,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     TLInvocationIQ *invocationIQ = (TLInvocationIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLInvokeTwincodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLInvokeTwincodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLInvokeTwincodePendingRequest class]]) {
+        return;
+    }
+    TLInvokeTwincodePendingRequest *request = (TLInvokeTwincodePendingRequest *)pendingRequest;
 
     request.complete(TLBaseServiceErrorCodeSuccess, invocationIQ.invocationId);
 }
@@ -1585,14 +1726,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     TLOnCreateInvitationCodeIQ *icIQ = (TLOnCreateInvitationCodeIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLCreateInvitationCodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLCreateInvitationCodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLCreateInvitationCodePendingRequest class]]) {
+        return;
+    }
+    TLCreateInvitationCodePendingRequest *request = (TLCreateInvitationCodePendingRequest *)pendingRequest;
 
     NSString *publicKey = [self.cryptoService getPublicKeyWithTwincode:request.twincodeOutbound];
     
@@ -1612,14 +1757,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     TLOnGetInvitationCodeIQ *icIQ = (TLOnGetInvitationCodeIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLGetInvitationCodePendingRequest *request;
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLGetInvitationCodePendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLGetInvitationCodePendingRequest class]]) {
+        return;
+    }
+    TLGetInvitationCodePendingRequest *request = (TLGetInvitationCodePendingRequest *)pendingRequest;
 
     NSString *publicKey = icIQ.publicKey;
 
@@ -1649,8 +1798,30 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     request.consumer(twincodeOutbound ? TLBaseServiceErrorCodeSuccess : TLBaseServiceErrorCodeNoStorageSpace, twincodeOutbound, publicKey);
 }
 
+- (void)onDeleteInvitationCodeWithIQ:(nonnull TLBinaryPacketIQ *)iq {
+    DDLogVerbose(@"%@ onDeleteInvitationCodeWithIQ: %@", LOG_TAG, iq);
+
+    [self receivedBinaryIQ:iq];
+
+    NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
+    TLTwincodePendingRequest *pendingRequest;
+    @synchronized (self) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
+            return;
+        }
+        [self.pendingRequests removeObjectForKey:lRequestId];
+    }
+    if (![pendingRequest isKindOfClass:[TLDeleteInvitationCodePendingRequest class]]) {
+        return;
+    }
+    TLDeleteInvitationCodePendingRequest *request = (TLDeleteInvitationCodePendingRequest *)pendingRequest;
+
+    request.consumer(TLBaseServiceErrorCodeSuccess);
+}
+
 - (void)onGetAllTwincodesWithIQ:(nonnull TLBinaryPacketIQ *)iq {
-    DDLogVerbose(@"%@ onGetInvitationCodeWithIQ: %@", LOG_TAG, iq);
+    DDLogVerbose(@"%@ onGetAllTwincodesWithIQ: %@", LOG_TAG, iq);
 
     if (![iq isKindOfClass:[TLOnGetAllTwincodesIQ class]]) {
         return;
@@ -1660,15 +1831,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     TLOnGetAllTwincodesIQ *onGetAllTwincodesIQ = (TLOnGetAllTwincodesIQ *)iq;
     NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
-    TLGetAllTwincodesPendingRequest *request;
-    
+    TLTwincodePendingRequest *pendingRequest;
     @synchronized (self) {
-        request = (TLGetAllTwincodesPendingRequest *)self.pendingRequests[lRequestId];
-        if (!request) {
+        pendingRequest = self.pendingRequests[lRequestId];
+        if (!pendingRequest) {
             return;
         }
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
+    if (![pendingRequest isKindOfClass:[TLGetAllTwincodesPendingRequest class]]) {
+        return;
+    }
+    TLGetAllTwincodesPendingRequest *request = (TLGetAllTwincodesPendingRequest *)pendingRequest;
 
     request.consumer(TLBaseServiceErrorCodeSuccess, onGetAllTwincodesIQ.twincodeIdsBySchema);
 
@@ -1693,25 +1867,26 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
 
-    // The object no longer exists on the server, remove it from our local database.
+    // The object no longer exists on the server (not found or expired): delete it from our local database
+    // with its conversations so that the relation which references it is detected as dead.
     if ([request isKindOfClass:[TLGetTwincodePendingRequest class]]) {
         TLGetTwincodePendingRequest *getRequest = (TLGetTwincodePendingRequest *)request;
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
-            [self evictTwincode:getRequest.twincodeId];
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound || errorCode == TLBaseServiceErrorCodeExpired) {
+            [self deleteTwincode:nil twincodeOutboundId:getRequest.twincodeId];
         }
         getRequest.complete(errorCode, nil);
 
     } else if ([request isKindOfClass:[TLRefreshTwincodePendingRequest class]]) {
         TLRefreshTwincodePendingRequest *refreshRequest = (TLRefreshTwincodePendingRequest *)request;
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
-            [self evictWithTwincode:refreshRequest.twincodeOutbound];
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound || errorCode == TLBaseServiceErrorCodeExpired) {
+            [self deleteTwincode:refreshRequest.twincodeOutbound twincodeOutboundId:nil];
         }
         refreshRequest.complete(errorCode, nil);
 
     } else if ([request isKindOfClass:[TLUpdateTwincodePendingRequest class]]) {
         TLUpdateTwincodePendingRequest *updateRequest = (TLUpdateTwincodePendingRequest *)request;
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
-            [self evictWithTwincode:updateRequest.twincode];
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound || errorCode == TLBaseServiceErrorCodeExpired) {
+            [self deleteTwincode:updateRequest.twincode twincodeOutboundId:nil];
         }
         updateRequest.complete(errorCode, nil);
 
@@ -1720,13 +1895,25 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 
     } else if ([request isKindOfClass:[TLInvokeTwincodePendingRequest class]]) {
         TLInvokeTwincodePendingRequest *invokeRequest = (TLInvokeTwincodePendingRequest *)request;
-        if (errorCode == TLBaseServiceErrorCodeItemNotFound) {
-            [self evictWithTwincode:invokeRequest.twincode];
+        if (errorCode == TLBaseServiceErrorCodeItemNotFound || errorCode == TLBaseServiceErrorCodeExpired) {
+            [self deleteTwincode:invokeRequest.twincode twincodeOutboundId:nil];
         }
         invokeRequest.complete(errorCode, nil);
     } else if ([request isKindOfClass:[TLGetInvitationCodePendingRequest class]]) {
         TLGetInvitationCodePendingRequest *invitationCodePendingRequest = (TLGetInvitationCodePendingRequest *)request;
         invitationCodePendingRequest.consumer(errorCode, nil, nil);
+
+    } else if ([request isKindOfClass:[TLCreateInvitationCodePendingRequest class]]) {
+        TLCreateInvitationCodePendingRequest *createInvitationCodePendingRequest = (TLCreateInvitationCodePendingRequest *)request;
+        createInvitationCodePendingRequest.consumer(errorCode, nil);
+
+    } else if ([request isKindOfClass:[TLGetAllTwincodesPendingRequest class]]) {
+        TLGetAllTwincodesPendingRequest *getAllTwincodesPendingRequest = (TLGetAllTwincodesPendingRequest *)request;
+        getAllTwincodesPendingRequest.consumer(errorCode, nil);
+
+    } else if ([request isKindOfClass:[TLDeleteInvitationCodePendingRequest class]]) {
+        TLDeleteInvitationCodePendingRequest *deleteInvitationCodePendingRequest = (TLDeleteInvitationCodePendingRequest *)request;
+        deleteInvitationCodePendingRequest.consumer(errorCode);
     }
 }
 
@@ -1735,14 +1922,18 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 - (void)runRefreshJob {
     DDLogVerbose(@"%@ runRefreshJob", LOG_TAG);
 
-    self.refreshJobId = nil;
+    @synchronized (self) {
+        self.refreshJobId = nil;
+    }
     [self refreshTwincodes];
 }
 
 - (void)refreshTwincodes {
     DDLogVerbose(@"%@ refreshTwincodes", LOG_TAG);
-    
-    TLTwincodeRefreshInfo *refreshInfo = [self.serviceProvider getRefreshListWithMaxCount:MAX_REFRESH_TWINCODES];
+
+    self.previousRefreshDate = [[NSDate date] timeIntervalSince1970] * 1000;
+
+    TLTwincodeRefreshInfo *refreshInfo = [self.serviceProvider getRefreshListWithMaxCount:TL_TWINCODE_MAX_REFRESH_TWINCODES];
     if (!refreshInfo || !refreshInfo.twincodes || refreshInfo.twincodes.count == 0) {
 
         [self updateRefreshJob];
@@ -1762,9 +1953,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
 - (void)updateRefreshJob {
     DDLogVerbose(@"%@ updateRefreshJob", LOG_TAG);
 
-    if (self.refreshJobId) {
-        [self.refreshJobId cancel];
-        self.refreshJobId = nil;
+    @synchronized (self) {
+        if (self.refreshJobId) {
+            [self.refreshJobId cancel];
+            self.refreshJobId = nil;
+        }
     }
 
     if (!self.isTwinlifeOnline || !self.enableTwincodeRefresh || self.twinlife.status == TLTwinlifeStatusRestoring) {
@@ -1772,9 +1965,20 @@ static TLBinaryPacketIQSerializer *IQ_ON_GET_ALL_TWINCODES_SERIALIZER = nil;
     }
 
     int64_t deadline = [self.serviceProvider getRefreshDeadline];
-    if (deadline > 0) {
-        NSDate *date = [[NSDate alloc] initWithTimeIntervalSince1970:deadline / 1000LL];
-        self.refreshJobId = [[self.twinlife getJobService] scheduleWithJob:self.twincodeJob deadline:date priority:TLJobPriorityMessage];
+    if (deadline <= 0) {
+        return;
+    }
+
+    // Don't schedule the refresh twincode too often: wait at least MIN_REFRESH_DELAY after the previous refresh.
+    int64_t minDeadline = self.previousRefreshDate + MIN_REFRESH_DELAY;
+    if (deadline < minDeadline) {
+        deadline = minDeadline;
+    }
+
+    NSDate *date = [[NSDate alloc] initWithTimeIntervalSince1970:deadline / 1000.0];
+    TLJobId *jobId = [[self.twinlife getJobService] scheduleWithJob:self.twincodeJob deadline:date priority:TLJobPriorityMessage];
+    @synchronized (self) {
+        self.refreshJobId = jobId;
     }
 }
 

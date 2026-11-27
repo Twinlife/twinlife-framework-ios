@@ -221,6 +221,16 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     }
 }
 
+- (void)filterTwincode:(nullable TLTwincodeOutbound *)twincodeOutbound field:(nonnull NSString *)field {
+    
+    if (twincodeOutbound) {
+        [self inWhere];
+        [self.query appendString:field];
+        [self.query appendString:@"=?"];
+        [self.params addObject:[twincodeOutbound.identifier identifierNumber]];
+    }
+}
+
 - (void)filterName:(nullable NSString *)name field:(nonnull NSString *)field {
     
     if (name) {
@@ -228,11 +238,12 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         [self.query appendString:field];
         [self.query appendString:@" LIKE ?"];
 
-        // If the text to search contains a '%' we have to escape it (using '%' as escape failed for me).
+        // If the text to search contains a '%' or '_' we have to escape it (using '%' as escape failed for me).
         // Use the '^' as the escape character but if it occurs, we must also escape it.
-        if ([field containsString:@"%"]) {
+        if ([name containsString:@"%"] || [name containsString:@"_"]) {
             name = [name stringByReplacingOccurrencesOfString:@"^" withString:@"^^"];
             name = [name stringByReplacingOccurrencesOfString:@"%" withString:@"^%"];
+            name = [name stringByReplacingOccurrencesOfString:@"_" withString:@"^_"];
             [self.query appendString:@" ESCAPE '^'"];
         }
 
@@ -488,7 +499,10 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         long increment = 10;
         NSString *tableName = [TLDatabaseService getTableNameWithTable:table];
         NSString *maxQuery = table != TLDatabaseSequence ? [NSString stringWithFormat:@"SELECT MAX(id) FROM %@", tableName] : nil;
-        while (true) {
+
+        // A database error raises an exception: retrying would loop forever (ex: disk full, database closed).
+        // The loop only handles a sequence changed by another process (ex: the notification extension).
+        for (int retry = 0; retry < 3; retry++) {
             if (allocator.next == 0) {
                 // Get the max ID used by looking at the target table: it happened that there was
                 // some inconsistency between some target table and the sequence table.  This should
@@ -512,33 +526,31 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
                     
                     // Start a new sequence at maxId excluding 0 to prevent using default long values.
                     NSNumber *sequenceId = [NSNumber numberWithLong:maxId + increment];
-                    BOOL result = [self.database executeUpdate:@"INSERT INTO sequence (name, id) VALUES(?, ?)", tableName, sequenceId];
-                    if (result) {
-                        allocator.next = maxId;
-                        allocator.last = sequenceId.longValue;
-                        DDLogVerbose(@"%@ allocateIdWithTable: %d -> %ld", LOG_TAG, table, allocator.next + 1);
-                        return allocator.next++;
-                    }
+                    [self executeUpdate:@"INSERT INTO sequence (name, id) VALUES(?, ?)", tableName, sequenceId];
+                    allocator.next = maxId;
+                    allocator.last = sequenceId.longValue;
+                    DDLogVerbose(@"%@ allocateIdWithTable: %d -> %ld", LOG_TAG, table, allocator.next + 1);
+                    return allocator.next++;
                 }
             }
             
             if (allocator.last > 0) {
                 NSNumber *nextSequence = [NSNumber numberWithLong:allocator.next + increment];
                 NSNumber *currentSequence = [NSNumber numberWithLong:allocator.last];
-                BOOL result = [self.database executeUpdate:@"UPDATE sequence SET id=? WHERE name=? AND id=?", nextSequence, tableName, currentSequence];
-                if (result) {
-                    if ([self.database changes] != 0) {
-                        allocator.last = nextSequence.longValue;
-                        DDLogVerbose(@"%@ allocateIdWithTable: %d -> %ld", LOG_TAG, table, allocator.next + 1);
-                        return allocator.next++;
-                    }
+                [self executeUpdate:@"UPDATE sequence SET id=? WHERE name=? AND id=?", nextSequence, tableName, currentSequence];
+                if ([self.database changes] != 0) {
+                    allocator.last = nextSequence.longValue;
+                    DDLogVerbose(@"%@ allocateIdWithTable: %d -> %ld", LOG_TAG, table, allocator.next + 1);
+                    return allocator.next++;
                 }
             }
+
+            // The sequence was changed by another process: reload it.
             allocator.last = 0;
             allocator.next = 0;
         }
+        @throw [TLDatabaseErrorException createWithReason:[NSString stringWithFormat:@"Cannot allocate an id for table %@", tableName] error:nil];
     }
-    return 0;
 }
 
 - (BOOL)hasTableWithName:(nonnull NSString *)name {
@@ -556,23 +568,8 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     NSString *tableName = [TLDatabaseService getTableNameWithTable:[identifier databaseTable]];
     if (tableName) {
         @synchronized (self.databaseService) {
-            [self.database executeUpdate:[NSString stringWithFormat:@"DELETE FROM %@ WHERE id=?", tableName], [identifier identifierNumber]];
+            [self executeUpdate:[NSString stringWithFormat:@"DELETE FROM %@ WHERE id=?", tableName], [identifier identifierNumber]];
             [self.databaseService evictCacheWithIdentifier:identifier];
-        }
-    }
-}
-
-- (void)deleteWithId:(nonnull NSUUID*)objectId table:(TLDatabaseTable) table {
-    DDLogVerbose(@"%@ deleteWithId: %@ table: %d", LOG_TAG, objectId, table);
-    
-    NSString *tableName = [TLDatabaseService getTableNameWithTable:table];
-    if (tableName) {
-        @synchronized (self.databaseService) {
-            [self.database executeUpdate:[NSString stringWithFormat:@"DELETE FROM %@ WHERE uuid=?", tableName], [objectId toString]];
-            id<TLDatabaseObject> object = [self.databaseService getCacheWithObjectId:objectId];
-            if (object) {
-                [self.databaseService evictCacheWithIdentifier:object.identifier];
-            }
         }
     }
 }
@@ -584,7 +581,7 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     if (tableName) {
         @synchronized (self.databaseService) {
             for (NSNumber *databaseId in list) {
-                [self.database executeUpdate:[NSString stringWithFormat:@"DELETE FROM %@ WHERE id=?", tableName], databaseId];
+                [self executeUpdate:[NSString stringWithFormat:@"DELETE FROM %@ WHERE id=?", tableName], databaseId];
             }
         }
     }
@@ -596,7 +593,7 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     NSString *tableName = [TLDatabaseService getTableNameWithTable:table];
     if (tableName) {
         @synchronized (self.databaseService) {
-            [self.database executeUpdate:[NSString stringWithFormat:@"DELETE FROM %@ WHERE id=?", tableName], [NSNumber numberWithLongLong:databaseId]];
+            [self executeUpdate:[NSString stringWithFormat:@"DELETE FROM %@ WHERE id=?", tableName], [NSNumber numberWithLongLong:databaseId]];
         }
     }
 }
@@ -629,12 +626,12 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     DDLogVerbose(@"%@ storeAvatarWithTwincode: %@ attributes: %@", LOG_TAG, twincodeOutbound, attributes);
     
     if (!attributes) {
-        return nil;
+        return NO;
     }
     
     TLAttributeNameValue *image = [TLAttributeNameValue getAttributeWithName:TL_TWINCODE_AVATAR_ID list:attributes];
     if (!image) {
-        return nil;
+        return NO;
     }
     
     if ([image.value isKindOfClass:[TLExportedImageId class]]) {
@@ -886,6 +883,7 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         DDLogError(@"%@ executeUpdate failed: %@", LOG_TAG, error);
         DDLogError(@"%@ SQL: %@", LOG_TAG, sql);
         if (!error) {
+            TL_ASSERTION(self.databaseService.twinlife, [TLDatabaseAssertPoint DATABASE_UPDATE_ERROR], [TLAssertValue initWithLength:sql.length], nil);
             @throw [TLDatabaseErrorException createWithReason:[NSString stringWithFormat:@"SQL update %@ no-error", sql] error:error];
             
         } else if (error.code == SQLITE_FULL) {
@@ -928,7 +926,7 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     DDLogVerbose(@"%@ dropTable %@", LOG_TAG, name);
     
     NSString *dropSql = [NSString stringWithFormat:@"DROP TABLE IF EXISTS %@", name];
-    [self.database executeUpdate:dropSql];
+    [self executeUpdate:dropSql];
 }
 
 - (void)rollback {
@@ -976,6 +974,9 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         case TLDatabaseTableRepository:
             return @"repository";
 
+        case TLDatabaseTableRepositoryContent:
+            return @"repositoryContent";
+
         case TLDatabaseTableNotification:
             return @"notification";
 
@@ -999,6 +1000,12 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
 
         case TLDatabaseSequence:
             return @"sequenceId";
+
+        case TLDatabaseTableKredNote:
+            return @"kredNote";
+
+        case TLDatabaseTableKredTransaction:
+            return @"kredTransaction";
 
         default:
             return nil;
@@ -1065,13 +1072,17 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     [self.serviceProviders addObject:service];
     if ([service conformsToProtocol:@protocol(TLRepositoryObjectLoader)]) {
         self.repositoryObjectLoader = (id<TLRepositoryObjectLoader>) service;
-    } else if ([service conformsToProtocol:@protocol(TLNotificationsCleaner)]) {
+    }
+    if ([service conformsToProtocol:@protocol(TLNotificationsCleaner)]) {
         self.notificationsCleaner = (id<TLNotificationsCleaner>) service;
-    } else if ([service conformsToProtocol:@protocol(TLConversationsCleaner)]) {
+    }
+    if ([service conformsToProtocol:@protocol(TLConversationsCleaner)]) {
         self.conversationsCleaner = (id<TLConversationsCleaner>) service;
-    } else if ([service conformsToProtocol:@protocol(TLImagesCleaner)]) {
+    }
+    if ([service conformsToProtocol:@protocol(TLImagesCleaner)]) {
         self.imagesCleaner = (id<TLImagesCleaner>) service;
-    } else if ([service conformsToProtocol:@protocol(TLTwincodesCleaner)]) {
+    }
+    if ([service conformsToProtocol:@protocol(TLTwincodesCleaner)]) {
         self.twincodesCleaner = (id<TLTwincodesCleaner>) service;
     }
 }
@@ -1139,7 +1150,7 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
             for (TLDatabaseServiceProvider *serviceProvider in self.serviceProviders) {
                 reloadCount += [serviceProvider onResumeWithDatabase:database lastSuspendDate:lastSuspendDate];
             }
-            DDLogError(@"%@ reloaded %d objects", LOG_TAG, reloadCount);
+            DDLogInfo(@"%@ reloaded %d objects", LOG_TAG, reloadCount);
         }
     }];
 
@@ -1219,6 +1230,19 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     return result;
 }
 
+- (void)onOpenSnapshotWithDatabaseQueue:(nonnull FMDatabaseQueue *)databaseQueue {
+    DDLogVerbose(@"%@ onOpenSnapshotWithDatabaseQueue: %@", LOG_TAG, databaseQueue);
+
+    self.databaseQueue = databaseQueue;
+    [databaseQueue inDatabase:^(FMDatabase *database) {
+        self.transaction.database = database;
+    }];
+
+    for (TLDatabaseServiceProvider *serviceProvider in self.serviceProviders) {
+        [serviceProvider onOpen];
+    }
+}
+
 - (void)onCloseDatabase {
     DDLogVerbose(@"%@ onCloseDatabase", LOG_TAG);
 
@@ -1279,9 +1303,10 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         // so applying it here makes the DB unreadable on both.
         // It will be needed here and in the cipher converters when we enable it for real.
 
-        // Make sure the snapshot is synced when we detach it (the main DB's WAL mode is
-        // the default for the attached databases).
-        success = [database executeStatements:@"PRAGMA snapshot.journal_mode = DELETE"]
+        // Keep the rollback journal in memory: the snapshot is complete when we detach it and
+        // no journal file is created (a snapshot which is not complete is dropped by the caller).
+        // This also overrides the main DB's WAL mode which is the default for the attached databases.
+        success = [database executeStatements:@"PRAGMA snapshot.journal_mode = MEMORY"]
             && [database executeStatements:@"SELECT sqlcipher_export('snapshot')"]
             && [database executeStatements:[NSString stringWithFormat:@"PRAGMA snapshot.user_version = %d", userVersion]];
         if (!success) {
@@ -1341,7 +1366,9 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         [self.objectCache removeObjectForKey:identifier];
         if (object) {
             NSUUID *objectId = [object objectId];
-            if (objectId) {
+            // Remove the UUID entry only if it refers to the evicted object (another object with the
+            // same UUID could have been cached in the meantime).
+            if (objectId && [self.idCache[objectId] isEqual:identifier]) {
                 [self.idCache removeObjectForKey:objectId];
             }
         }
@@ -1378,6 +1405,9 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         id<TLDatabaseObject> object = self.objectCache[identifier];
         if (!object || ![(NSObject *)object isKindOfClass:[TLTwincodeInbound class]]) {
             object = [self.twincodeInboundFactory createObjectWithIdentifier:identifier cursor:resultSet offset:offset + 1];
+            if (!object) {
+                return nil;
+            }
             NSUUID *objectId = [object objectId];
             if (objectId) {
                 [self.idCache setObject:identifier forKey:objectId];
@@ -1404,6 +1434,9 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         id<TLDatabaseObject> object = self.objectCache[identifier];
         if (!object || ![(NSObject *)object isKindOfClass:[TLTwincodeOutbound class]]) {
             object = [self.twincodeOutboundFactory createObjectWithIdentifier:identifier cursor:resultSet offset:offset + 1];
+            if (!object) {
+                return nil;
+            }
             NSUUID *objectId = [object objectId];
             if (objectId) {
                 [self.idCache setObject:identifier forKey:objectId];
@@ -1511,18 +1544,22 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
         }
     }
 
-    TLTwincodeOutbound *twincodeOutbound = nil;
-    FMResultSet *resultSet = [self.transaction.database executeQuery:@"SELECT"
+    __block TLTwincodeOutbound *twincodeOutbound = nil;
+    [self inDatabase:^(FMDatabase *database) {
+        if (database) {
+            FMResultSet *resultSet = [database executeQuery:@"SELECT"
                                       " twout.id, twout.twincodeId, twout.modificationDate, twout.name,"
                                       " twout.avatarId, twout.description, twout.capabilities, twout.attributes, twout.flags, twout.creationDate"
                                       " FROM twincodeOutbound AS twout"
-                              " WHERE twout.id = ?", [NSNumber numberWithLong:databaseId]];
-    if (resultSet) {
-        if ([resultSet next]) {
-            twincodeOutbound = [self loadTwincodeOutboundWithResultSet:resultSet offset:0];
+                                      " WHERE twout.id = ?", [NSNumber numberWithLong:databaseId]];
+            if (resultSet) {
+                if ([resultSet next]) {
+                    twincodeOutbound = [self loadTwincodeOutboundWithResultSet:resultSet offset:0];
+                }
+                [resultSet close];
+            }
         }
-        [resultSet close];
-    }
+    }];
     return twincodeOutbound;
 }
 
@@ -1532,10 +1569,29 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
     return [self.repositoryObjectLoader loadRepositoryObjectWithId:databaseId schemaId:schemaId];
 }
 
+/// Get the number of SQL statements still active on the database connection: they correspond to
+/// the result sets which are not closed and which keep a read transaction opened.
+static int getOpenResultSetCount(FMDatabase *db) {
+
+    sqlite3 *handle = (sqlite3 *)db.sqliteHandle;
+    if (!handle) {
+        return 0;
+    }
+
+    int count = 0;
+    for (sqlite3_stmt *stmt = sqlite3_next_stmt(handle, NULL); stmt; stmt = sqlite3_next_stmt(handle, stmt)) {
+        if (sqlite3_stmt_busy(stmt)) {
+            count++;
+        }
+    }
+    return count;
+}
+
 - (TLBaseServiceErrorCode)inTransaction:(__attribute__((noescape)) void (^)(TLTransaction *transaction))block {
     DDLogVerbose(@"%@ inTransaction: %@", LOG_TAG, block);
 
-    __block TLBaseServiceErrorCode result;
+    // The database queue is nil when the database is closed: the block is not executed.
+    __block TLBaseServiceErrorCode result = TLBaseServiceErrorCodeDatabaseError;
     [self.databaseQueue inTransaction:^(FMDatabase *db, BOOL *rollback) {
         @try {
             if (db) {
@@ -1545,24 +1601,31 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
                 result = TLBaseServiceErrorCodeDatabaseError;
             }
         } @catch (TLDatabaseErrorException *exception) {
+            // The assertion was reported when the SQL update failed.
             result = TLBaseServiceErrorCodeDatabaseError;
             *rollback = YES;
             DDLogError(@"%@ exception inTransaction: %@", LOG_TAG, exception);
+            // The exception can leave a result set opened (ARC does not release it): close it before the rollback.
+            [db closeOpenResultSets];
             [self.transaction rollback];
-            [self.twinlife exceptionWithAssertPoint:[TLDatabaseAssertPoint DATABASE_ERROR] exception:exception, [TLAssertValue initWithNumber:exception.code], nil];
 
         } @catch (TLDatabaseFullException *exception) {
             result = TLBaseServiceErrorCodeNoStorageSpace;
             *rollback = YES;
             DDLogError(@"%@ exception inTransaction: %@", LOG_TAG, exception);
+            // The exception can leave a result set opened (ARC does not release it): close it before the rollback.
+            [db closeOpenResultSets];
             [self.transaction rollback];
 
         } @catch (NSException *exception) {
             result = TLBaseServiceErrorCodeLibraryError;
             *rollback = YES;
             DDLogError(@"%@ exception inTransaction: %@", LOG_TAG, exception);
+            // The exception can leave a result set opened (ARC does not release it): close it before the rollback.
+            int openCount = getOpenResultSetCount(db);
+            [db closeOpenResultSets];
             [self.transaction rollback];
-            [self.twinlife exceptionWithAssertPoint:[TLDatabaseAssertPoint EXCEPTION] exception:exception, nil];
+            [self.twinlife exceptionWithAssertPoint:[TLDatabaseAssertPoint EXCEPTION] exception:exception, [TLAssertValue initWithNumber:openCount], nil];
         }
     }];
     return result;
@@ -1582,7 +1645,10 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
                 }
             } @catch (NSException *exception) {
                 DDLogError(@"%@ exception inDatabase: %@", LOG_TAG, exception);
-                [self.twinlife exceptionWithAssertPoint:[TLDatabaseAssertPoint EXCEPTION] exception:exception, nil];
+                // The exception can leave a result set opened (ARC does not release it): close it.
+                int openCount = getOpenResultSetCount(db);
+                [db closeOpenResultSets];
+                [self.twinlife exceptionWithAssertPoint:[TLDatabaseAssertPoint EXCEPTION] exception:exception, [TLAssertValue initWithNumber:openCount], nil];
             }
         }];
     }
@@ -1591,11 +1657,13 @@ TL_CREATE_ASSERT_POINT(DATABASE_UPDATE_ERROR, 22)
 - (nonnull NSMutableString *)checkConsistency {
     DDLogVerbose(@"%@ checkConsistency", LOG_TAG);
 
-    __block NSMutableString *content;
+    __block NSMutableString *content = nil;
     [self.databaseQueue inDatabase:^(FMDatabase *db) {
-        content = [TLDatabaseCheck checkConsistencyWithDatabase:db];
+        if (db) {
+            content = [TLDatabaseCheck checkConsistencyWithDatabase:db];
+        }
     }];
-    return content;
+    return content ? content : [[NSMutableString alloc] initWithString:@"Database is closed\n"];
 }
 
 @end

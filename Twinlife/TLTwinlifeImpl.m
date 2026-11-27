@@ -9,6 +9,7 @@
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #include <sys/sysctl.h>
@@ -27,6 +28,7 @@
 #import <FMDatabaseAdditions.h>
 
 #import "TLTwinlifeImpl.h"
+#import "TLTwinlifeModule.h"
 
 #import "TLKeyChain.h"
 #import "TLDatabaseService.h"
@@ -56,7 +58,6 @@
 #import "TLBinaryErrorPacketIQ.h"
 #import "TLTwinlifeContext.h"
 #import "TLAccountServiceSecuredConfiguration.h"
-#import "TLDatabaseService.h"
 #import "TLAccountMigrationServiceImpl.h"
 #import "TLBackupService.h"
 #import "TLSecureRosterServiceImpl.h"
@@ -73,6 +74,10 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define CIPHER_V3_DATABASE_NAME @"twinlife.cipher"
 #define CIPHER_V4_DATABASE_NAME @"twinlife-4.cipher"
 
+#define BACKUP_DATABASE_SUFFIX @".bak"
+#define MAIN_DATABASE_NAMES @[CIPHER_V5_DATABASE_NAME, CIPHER_V4_DATABASE_NAME, CIPHER_V3_DATABASE_NAME]
+#define DATABASE_JOURNAL_SUFFIXES @[@"-journal", @"-wal", @"-shm"]
+
 #if defined(DEBUG) && DEBUG == 1
 # define EXPORT_DIR                     @"export"
 # define IMPORT_DIR                     @"import"
@@ -86,6 +91,10 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 /**
  * <pre>
+ * Database Version 27
+ *  Date: 2026/10/28
+ *   New table repositoryContent to save contents associated with a repository object.
+ *
  * Database Version 26
  *  Date: 2026/04/20
  *   No database schema change but convert groups to use secure roster.
@@ -287,7 +296,7 @@ static const int ddLogLevel = DDLogLevelWarning;
  * </pre>
  */
 
-#define DATABASE_VERSION 26
+#define DATABASE_VERSION 27
 
 static NSTimeInterval MAX_DISCONNECTED_TIMEOUT = 512; // s
 
@@ -346,7 +355,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
 
 @implementation TLTwinlifeConfiguration
 
-- (instancetype)initWithName:(NSString *)applicationName applicationVersion:(NSString *)applicationVersion serializers:(NSArray<TLSerializer *> *)serializers enableSetup:(BOOL)enableSetup enableCaches:(BOOL)enableCaches factories:(nonnull NSArray<id<TLRepositoryObjectFactory>> *)factories {
+- (instancetype)initWithName:(NSString *)applicationName applicationVersion:(NSString *)applicationVersion serializers:(NSArray<TLSerializer *> *)serializers enableSetup:(BOOL)enableSetup enableCaches:(BOOL)enableCaches factories:(nonnull NSArray<id<TLRepositoryObjectFactory>> *)factories modules:(nullable NSArray<TLTwinlifeModule *> *)modules {
     DDLogVerbose(@"%@ initWithName: %@ applicationVersion: %@ serializers: %@ enableSetup: %d enableCaches: %d", LOG_TAG, applicationName, applicationVersion, serializers, enableSetup, enableCaches);
     
     self = [super init];
@@ -374,6 +383,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
         _accountMigrationServiceConfiguration = [[TLAccountMigrationServiceConfiguration alloc] init];
         _backupServiceConfiguration = [[TLBackupServiceConfiguration alloc] init];
         _secureRosterServiceConfiguration = [[TLSecureRosterServiceConfiguration alloc] init];
+        _modules = modules;
 
         NSString* path = [[NSBundle mainBundle] pathForResource:@"tool" ofType:@"cfg"];
         NSData *data = [NSData dataWithContentsOfFile:path];
@@ -716,6 +726,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
     @synchronized(self) {
         self.configured = NO;
         self.twinlifeConfiguration = twinlifeConfiguration;
+        self.modules = twinlifeConfiguration.modules;
 
         // Load the application secure configuration.
         self.twinlifeSecuredConfiguration = [TLTwinlifeSecuredConfiguration loadWithSerializerFactory:self.serializerFactory alternateApplication:NO];
@@ -813,6 +824,12 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
     [self.backupService configure:twinlifeConfiguration.backupServiceConfiguration];
     self.twinlifeConfiguration.backupServiceConfiguration = (TLBackupServiceConfiguration *)self.backupService.serviceConfiguration;
     
+    if (self.modules) {
+        for (TLTwinlifeModule *module in self.modules) {
+            [module initializeWithTwinlife:self database:self.databaseService];
+        }
+    }
+
     self.configured = YES;
     for (TLBaseService *service in self.twinlifeServices) {
         if ([service isServiceOn]) {
@@ -846,6 +863,12 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
         }
     }
     
+    if (self.modules) {
+        for (TLTwinlifeModule *module in self.modules) {
+            [module onTwinlifeReady];
+        }
+    }
+
     atomic_store(&_twinlifeStatus, TLTwinlifeStatusConfigured);
     return TLBaseServiceErrorCodeSuccess;
 }
@@ -1093,6 +1116,22 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
     return result;
 }
 
+- (nonnull NSMutableDictionary<NSString *, NSString *> *)getServicesVersion {
+
+    NSMutableDictionary<NSString *, NSString *> *twinlifeConfiguration = [[NSMutableDictionary alloc] init];
+    for (TLBaseService *baseService in self.twinlifeServices) {
+        if ([baseService isServiceOn]) {
+            twinlifeConfiguration[SERVICE_NAMES[baseService.serviceConfiguration.baseServiceId]] = baseService.serviceConfiguration.version;
+        }
+    }
+    if (self.modules) {
+        for (TLTwinlifeModule *module in self.modules) {
+            [twinlifeConfiguration setObject:module.version forKey:module.name];
+        }
+    }
+    return twinlifeConfiguration;
+}
+
 - (TLDeviceInfo *)getDeviceInfo {
     DDLogVerbose(@"%@ getDeviceInfo", LOG_TAG);
 
@@ -1216,6 +1255,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
                 [service activate:self.serverConnection];
             }
         }
+        if (self.modules) {
+            for (TLTwinlifeModule *module in self.modules) {
+                [module activate:self.serverConnection];
+            }
+        }
     }
 
     [self twinlifeResume];
@@ -1312,7 +1356,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
     [self.serializerFactory addSerializer:serializer];
 }
 
-- (void)onUpdateConfigurationWithConfiguration:(TLBaseServiceImplConfiguration *)configuration {
+- (void)onUpdateConfigurationWithConfiguration:(TLConfiguration *)configuration {
     DDLogVerbose(@"%@ onUpdateConfigurationWithConfiguration: %@", LOG_TAG, configuration);
     
     for (TLBaseService *service in self.twinlifeServices) {
@@ -1349,6 +1393,11 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
             [service onTwinlifeOnline];
         }
     }
+    if (self.modules) {
+        for (TLTwinlifeModule *module in self.modules) {
+            [module onTwinlifeOnline];
+        }
+    }
 }
 
 - (void)twinlifeSuspend {
@@ -1375,7 +1424,12 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
     if (self.twinlifeSuspendObserver) {
         [self.twinlifeSuspendObserver onTwinlifeSuspend];
     }
-    
+
+    if (self.modules) {
+        for (TLTwinlifeModule *module in self.modules) {
+            [module onTwinlifeSuspend];
+        }
+    }
     for (TLBaseService *service in self.twinlifeServices) {
         if ([service isServiceOn]) {
             [service onTwinlifeSuspend];
@@ -1477,6 +1531,11 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
             for (TLBaseService *service in self.twinlifeServices) {
                 if ([service isServiceOn]) {
                     [service onTwinlifeResume];
+                }
+            }
+            if (self.modules) {
+                for (TLTwinlifeModule *module in self.modules) {
+                    [module onTwinlifeResume];
                 }
             }
             atomic_store(&self->_twinlifeStatus, TLTwinlifeStatusStarted);
@@ -2119,6 +2178,14 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
                     return TLBaseServiceErrorCodeDatabaseError;
             }
         }
+
+        // Reject the database if it was created by a newer version of the application (downgrade).
+        if (databaseVersion > DATABASE_VERSION) {
+            DDLogError(@"%@ openDatabase: can't downgrade database from version %d to %d", LOG_TAG, databaseVersion, DATABASE_VERSION);
+            [self.databaseQueue close];
+            self.databaseQueue = nil;
+            return TLBaseServiceErrorCodeDatabaseDowngradeError;
+        }
         if (self.databaseVersion <= 0) {
             self.databaseVersion = databaseVersion;
 
@@ -2295,24 +2362,16 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
         return TLBaseServiceErrorCodeDatabaseError;
     }
     
+    // Snapshot while the database is still open: a failure leaves the main database untouched.
+    // The snapshot is always a SQLCipher V5 database, whatever the version of the main database.
+    NSString *restorePath = [groupURL URLByAppendingPathComponent:RESTORE_DATABASE_NAME].path;
+    if (inPlaceRestore && ![self snapshotDatabaseWithPath:restorePath]) {
+        DDLogError(@"%@ Could not snapshot database to %@", LOG_TAG, restorePath);
+        return TLBaseServiceErrorCodeNoStorageSpace;
+    }
+
     [self.databaseService syncDatabase];
     [self closeDatabase];
-    
-    if (inPlaceRestore && [fileManager fileExistsAtPath:self.databasePath]) {
-        if (self.databaseVersion != DATABASE_VERSION) {
-            DDLogError(@"%@ Existing DB is not up-to-date, can't perform in-place restore. Current version: %d, expected version: %d", LOG_TAG, self.databaseVersion, DATABASE_VERSION);
-            return TLBaseServiceErrorCodeDatabaseError;
-        }
-    
-        NSString *databasePath = [groupURL URLByAppendingPathComponent:RESTORE_DATABASE_NAME].path;
-        
-        [fileManager copyItemAtPath:self.databasePath toPath:databasePath error:&error];
-        
-        if (error) {
-            DDLogError(@"%@ Could not copy existing database %@: %@", LOG_TAG, databasePath, error.userInfo);
-            return TLBaseServiceErrorCodeDatabaseError;
-        }
-    }
     
     [self setRestoreMode:YES];
     
@@ -2330,36 +2389,31 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
     [self.databaseService syncDatabase];
     [self closeDatabase];
 
-    NSError *error;
-
-    NSFileManager *fileManager = [NSFileManager defaultManager];
-    NSURL *groupURL = [TLTwinlife getAppGroupURL:fileManager];
-        
-    for (NSString *existingDbName in @[CIPHER_V3_DATABASE_NAME, CIPHER_V4_DATABASE_NAME, CIPHER_V5_DATABASE_NAME]) {
-        if (![self deleteDatabaseFilesWithDatabaseName:existingDbName error:&error]) {
-            return NO;
-        }
-    }
-    
-    NSURL *restoredDatabaseUrl = [groupURL URLByAppendingPathComponent:RESTORE_DATABASE_NAME];
-    NSURL *databaseUrl = [groupURL URLByAppendingPathComponent:CIPHER_V5_DATABASE_NAME];
-    
-    BOOL result;
-    
-    result = [fileManager moveItemAtURL:restoredDatabaseUrl toURL:databaseUrl error:&error];
-    if (!result || error) {
-        DDLogError(@"%@ couldn't move restored DB to active DB, error: %@", LOG_TAG, error.userInfo);
+    // Keep the restore mode until the restored database is opened: when the commit fails,
+    // deleteRestoredDatabase must still re-open the main database.
+    if (![self backupDatabase]) {
         return NO;
     }
-    
+
+    if (![self renameDatabaseWithSource:RESTORE_DATABASE_NAME target:CIPHER_V5_DATABASE_NAME]) {
+        [self restoreDatabaseBackup];
+        return NO;
+    }
+
+    // Make sure openDatabase doesn't delete the restored DB.
+    self.isInstalled = NO;
     [self disableRestoreMode];
-    
+
     TLBaseServiceErrorCode dbOpen = [self openDatabase];
     if (dbOpen != TLBaseServiceErrorCodeSuccess) {
-        [self.twinlifeContext onSignInErrorWithErrorCode:dbOpen];
+        DDLogError(@"%@ Could not open the restored database: %d", LOG_TAG, dbOpen);
+        [self closeDatabase];
+        self.restoreMode = YES;
+        [self restoreDatabaseBackup];
         return NO;
     }
-        
+
+    [self deleteDatabaseBackup];
     return YES;
 }
 
@@ -2387,6 +2441,41 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
     return success;
 }
 
+- (nullable FMDatabaseQueue *)openDatabaseSnapshotWithPath:(nonnull NSString *)snapshotPath {
+    DDLogVerbose(@"%@ openDatabaseSnapshotWithPath: %@", LOG_TAG, snapshotPath);
+
+    // The snapshot is always a SQLCipher database which uses the key of the main database.
+    NSString *databaseKey = self.twinlifeSecuredConfiguration.databaseKey;
+    if (!databaseKey) {
+        return nil;
+    }
+
+    // Open in read-only mode so that nothing is written and no journal file is created for the snapshot.
+    FMDatabaseQueue *databaseQueue = [FMDatabaseQueue databaseQueueWithPath:snapshotPath flags:SQLITE_OPEN_READONLY];
+    if (!databaseQueue) {
+        DDLogError(@"%@ openDatabaseSnapshotWithPath: cannot open %@", LOG_TAG, snapshotPath);
+        return nil;
+    }
+
+    __block NSError *error = nil;
+    [databaseQueue inDatabase:^(FMDatabase *database) {
+        // Same configuration as the main database in openDatabase.
+        [database executeUpdate:@"PRAGMA cipher_plaintext_header_size = 32"];
+        [database setKey:[NSString stringWithFormat:@"x'%@'", databaseKey]];
+
+        // Check the database key.
+        FMResultSet *resultSet = [database executeQuery:@"SELECT COUNT(*) FROM sqlite_master" values:nil error:&error];
+        [resultSet close];
+    }];
+    if (error) {
+        DDLogError(@"%@ openDatabaseSnapshotWithPath: check database failed with error %@", LOG_TAG, error);
+        [databaseQueue close];
+        return nil;
+    }
+
+    return databaseQueue;
+}
+
 - (void)deleteDatabaseForMigration {
     DDLogVerbose(@"%@ deleteDatabaseForMigration", LOG_TAG);
 
@@ -2394,7 +2483,7 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
 
     // Erase the database files with their -wal, -shm and -journal: if one of them remains,
     // it is used with the new database when we restart (and it is encrypted with another key).
-    for (NSString *existingDbName in @[CIPHER_V5_DATABASE_NAME, CIPHER_V4_DATABASE_NAME, CIPHER_V3_DATABASE_NAME]) {
+    for (NSString *existingDbName in MAIN_DATABASE_NAMES) {
         [self deleteDatabaseFilesWithDatabaseName:existingDbName error:nil];
     }
 }
@@ -2424,6 +2513,114 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
     [self.twinlifeContext onTwinlifeReady];
     
     return YES;
+}
+
+/// Move the main database (whatever its cipher version) and its journal files to a backup copy.
+/// The database must be closed. When the move fails, the files already moved are put back.
+///
+/// @return YES if the main database was moved or there was no main database.
+- (BOOL)backupDatabase {
+    DDLogVerbose(@"%@ backupDatabase", LOG_TAG);
+
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSURL *groupURL = [TLTwinlife getAppGroupURL:fileManager];
+
+    // Drop a backup left by a previous restore so that restoreDatabaseBackup cannot bring it back.
+    [self deleteDatabaseBackup];
+
+    for (NSString *name in MAIN_DATABASE_NAMES) {
+        if (![fileManager fileExistsAtPath:[groupURL URLByAppendingPathComponent:name].path]) {
+            continue;
+        }
+
+        if (![self renameDatabaseWithSource:name target:[name stringByAppendingString:BACKUP_DATABASE_SUFFIX]]) {
+            [self restoreDatabaseBackup];
+            return NO;
+        }
+    }
+
+    return YES;
+}
+
+/// Put back the main database saved by backupDatabase, replacing the current main database.
+/// The database must be closed.
+///
+/// @return YES if the backup was restored, NO if there is no backup or a file could not be moved.
+- (BOOL)restoreDatabaseBackup {
+    DDLogVerbose(@"%@ restoreDatabaseBackup", LOG_TAG);
+
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSURL *groupURL = [TLTwinlife getAppGroupURL:fileManager];
+
+    BOOL hasBackup = NO;
+    for (NSString *name in MAIN_DATABASE_NAMES) {
+        NSString *backupName = [name stringByAppendingString:BACKUP_DATABASE_SUFFIX];
+        hasBackup |= [fileManager fileExistsAtPath:[groupURL URLByAppendingPathComponent:backupName].path];
+    }
+    if (!hasBackup) {
+        DDLogWarn(@"%@ No database backup to restore", LOG_TAG);
+        return NO;
+    }
+
+    BOOL success = YES;
+    for (NSString *name in MAIN_DATABASE_NAMES) {
+        NSString *backupName = [name stringByAppendingString:BACKUP_DATABASE_SUFFIX];
+
+        // A database without backup must also be removed: a restored V5 database
+        // would take precedence over the V4 or V3 database we put back.
+        if (![fileManager fileExistsAtPath:[groupURL URLByAppendingPathComponent:backupName].path]) {
+            [self deleteDatabaseFilesWithDatabaseName:name error:nil];
+
+        } else if (![self renameDatabaseWithSource:backupName target:name]) {
+            success = NO;
+        }
+    }
+
+    return success;
+}
+
+- (void)deleteDatabaseBackup {
+    DDLogVerbose(@"%@ deleteDatabaseBackup", LOG_TAG);
+
+    for (NSString *name in MAIN_DATABASE_NAMES) {
+        [self deleteDatabaseFilesWithDatabaseName:[name stringByAppendingString:BACKUP_DATABASE_SUFFIX] error:nil];
+    }
+}
+
+/// Rename a closed database with its journal files, replacing the target database.
+/// The target is removed first with its journal files: SQLite would replay them on the renamed database.
+///
+/// @param source the name of the database to rename.
+/// @param target the new name of the database.
+/// @return YES if the database and its journal files were renamed.
+- (BOOL)renameDatabaseWithSource:(nonnull NSString *)source target:(nonnull NSString *)target {
+    DDLogVerbose(@"%@ renameDatabaseWithSource: %@ target: %@", LOG_TAG, source, target);
+
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSURL *groupURL = [TLTwinlife getAppGroupURL:fileManager];
+    NSString *from = [groupURL URLByAppendingPathComponent:source].path;
+    NSString *to = [groupURL URLByAppendingPathComponent:target].path;
+    NSError *error = nil;
+
+    if (![self deleteDatabaseFilesWithDatabaseName:target error:&error]) {
+        return NO;
+    }
+
+    if (![fileManager moveItemAtPath:from toPath:to error:&error]) {
+        DDLogError(@"%@ Could not rename database %@ to %@: %@", LOG_TAG, from, to, error);
+        return NO;
+    }
+
+    BOOL success = YES;
+    for (NSString *suffix in DATABASE_JOURNAL_SUFFIXES) {
+        NSString *journal = [from stringByAppendingString:suffix];
+        if ([fileManager fileExistsAtPath:journal] && ![fileManager moveItemAtPath:journal toPath:[to stringByAppendingString:suffix] error:&error]) {
+            DDLogError(@"%@ Could not rename %@: %@", LOG_TAG, journal, error);
+            success = NO;
+        }
+    }
+
+    return success;
 }
 
 - (void)prepareForRestart {

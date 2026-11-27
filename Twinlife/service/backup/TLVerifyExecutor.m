@@ -179,10 +179,18 @@ static const int ddLogLevel = DDLogLevelWarning;
        
     if (self.password.length == 0) {
         [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidKey baseErrorCode:TLBaseServiceErrorCodeDecryptError];
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
         return;
     }
     
     NSFileHandle *fileHandle = [NSFileHandle fileHandleForReadingAtPath:self.backupFilePath];
+    if (!fileHandle) {
+        DDLogError(@"%@ Backup file path %@ is invalid", LOG_TAG, self.backupFilePath);
+        [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotFound];
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        return;
+    }
+
     // Only read a small chunk of data to decode the unencrypted header.
     // We'll read the encrypted data once we have the key in onGenerateBackupKeyWithStatus.
     NSData *backupData = [fileHandle readDataOfLength:128];
@@ -194,6 +202,7 @@ static const int ddLogLevel = DDLogLevelWarning;
         TLBackupVerifyResult *header = [[[TLBackupHeaderHandler alloc] initWithFileSignature:[TLBackupService getFileSignature]] verifyWithBinaryDecoder:self.decoder];
         if ([header isKindOfClass:TLBackupVerifyResultAbsent.class]) {
             [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
+            [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
             return;
         }
         self.backupHeaderInfo = ((TLBackupVerifyResultPresent<TLBackupHeaderInfo *> *)header).object;
@@ -206,18 +215,27 @@ static const int ddLogLevel = DDLogLevelWarning;
         } else {
             [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
         }
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
         return;
     }
         
     if (!self.backupHeaderInfo) {
         DDLogError(@"%@ Couldn't restore backupHeaderInfo", LOG_TAG);
         [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeFileNotSupported];
+        [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
         return;
     }
             
     [self.twinlife.accountService generateBackupKeyWithBackupId:self.backupHeaderInfo.backupId password:self.password salt:self.backupHeaderInfo.salt forRestore:YES withBlock:^(TLBaseServiceErrorCode status, NSData * _Nullable serverKey, NSUUID * _Nullable lastBackupId, int64_t lastBackupTimestamp) {
         [self executeIfNotCancelledWithBlock:^{
-            [self onGenerateBackupKeyWithStatus:status serverKey:serverKey lastBackupId:lastBackupId lastBackupTimestamp:lastBackupTimestamp];
+            @try {
+                [self onGenerateBackupKeyWithStatus:status serverKey:serverKey lastBackupId:lastBackupId lastBackupTimestamp:lastBackupTimestamp];
+            } @catch (NSException *exception) {
+                // Make sure an unexpected error while reading the backup terminates the verify.
+                DDLogError(@"%@ Error occurred while verifying backup: %@", LOG_TAG, exception);
+                [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeLibraryError];
+                [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+            }
         }];
     }];
 }
@@ -341,7 +359,14 @@ static const int ddLogLevel = DDLogLevelWarning;
         
         [input close];
             
-        [self generateReport];
+        @try {
+            [self generateReport];
+        } @catch (NSException *exception) {
+            // Make sure an unexpected error while building the report terminates the verify.
+            DDLogError(@"%@ Error occurred while verifying backup: %@", LOG_TAG, exception);
+            [self.backupService onRestoreErrorWithBackupErrorCode:TLBackupServiceErrorCodeInvalidFile baseErrorCode:TLBaseServiceErrorCodeLibraryError];
+            [self cancelWithTerminateReason:TLBackupServiceTerminateReasonError];
+        }
     }];
 }
 

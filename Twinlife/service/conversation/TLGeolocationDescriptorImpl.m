@@ -352,7 +352,12 @@ static TLSerializer *GEOLOCATION_DESCRIPTOR_SERIALIZER_1 = nil;
         _altitude = [TLDescriptor extractDoubleWithArgs:args position:2 defaultValue:0.0];
         _mapLongitudeDelta = [TLDescriptor extractDoubleWithArgs:args position:3 defaultValue:0.0];
         _mapLatitudeDelta = [TLDescriptor extractDoubleWithArgs:args position:4 defaultValue:0.0];
-        _localMapPath = [TLDescriptor extractStringWithArgs:args position:5 defaultValue:nil];
+        NSString *localMapPath = [TLDescriptor extractStringWithArgs:args position:5 defaultValue:nil];
+        // A nil map path was previously saved as "(null)" by stringWithFormat:.
+        if (localMapPath.length == 0 || [localMapPath isEqualToString:@"(null)"]) {
+            localMapPath = nil;
+        }
+        _localMapPath = localMapPath;
         _isValidLocalMap = (flags & DESCRIPTOR_FLAG_UPDATED) != 0;
         _copyAllowed = (flags & DESCRIPTOR_FLAG_COPY_ALLOWED) != 0;
     }
@@ -381,7 +386,11 @@ static TLSerializer *GEOLOCATION_DESCRIPTOR_SERIALIZER_1 = nil;
 - (nullable NSString *)serialize {
     DDLogVerbose(@"%@ serialize", LOG_TAG);
 
-    return [NSString stringWithFormat:@"%f\n%f\n%f\n%f\n%f\n%@", self.longitude, self.latitude, self.altitude, self.mapLongitudeDelta, self.mapLatitudeDelta, self.localMapPath];
+    NSMutableString *result = [[NSMutableString alloc] initWithCapacity:256];
+    [result appendFormat:@"%f\n%f\n%f\n%f\n%f", self.longitude, self.latitude, self.altitude, self.mapLongitudeDelta, self.mapLatitudeDelta];
+    [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
+    [TLDescriptor appendString:result value:self.localMapPath];
+    return result;
 }
 
 - (int)flags {

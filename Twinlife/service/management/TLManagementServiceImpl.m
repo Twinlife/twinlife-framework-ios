@@ -1,11 +1,12 @@
 /*
- *  Copyright (c) 2013-2025 twinlife SA.
+ *  Copyright (c) 2013-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Shiyi Gu (Shiyi.Gu@twinlife-systems.com)
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Leiqiang Zhong (Leiqiang.Zhong@twinlife-systems.com)
+ *   Stephane Carrez (Stephane.Carrez@twin.life)
  */
 
 #import <CocoaLumberjack.h>
@@ -62,6 +63,11 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define DEFAULT_TTL      86400        // sec
 #define CRASH_MIN_DELAY  86400        // Delay in seconds to wait before reporting two crashes (=1d).
 
+// Delay in seconds before sending again the validate configuration when the response was not received.
+#define VALIDATE_RETRY_DELAY  10.0
+// Delay in seconds before sending again the update configuration when the response was not received.
+#define REFRESH_RETRY_DELAY   60.0
+
 #define VALIDATE_CONFIGURATION_SCHEMA_ID       @"437466BB-B2AC-4A53-9376-BFE263C98220"
 #define SET_PUSH_TOKEN_SCHEMA_ID               @"3c1115d7-ed74-4445-b689-63e9c10eb50c"
 #define UPDATE_CONFIGURATION_SCHEMA_ID         @"3b726b45-c3fc-4062-8ecd-0ddab2dd1537"
@@ -81,8 +87,9 @@ static const int ddLogLevel = DDLogLevelWarning;
 @interface TLManagementJob : NSObject <TLJob>
 
 @property (weak, readonly) TLManagementService *service;
+@property (readonly) BOOL validate;   // YES to send again the validate configuration, NO to refresh the configuration.
 
-- (nonnull instancetype)initWithService:(nonnull TLManagementService *)service;
+- (nonnull instancetype)initWithService:(nonnull TLManagementService *)service validate:(BOOL)validate;
 
 @end
 
@@ -93,6 +100,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 @property (readonly, nonnull) TLSerializerFactory *serializerFactory;
 @property (readonly, nonnull) TLManagementJob *managementJob;
+@property (readonly, nonnull) TLManagementJob *validateJob;
 @property (readonly, nonnull) NSMutableDictionary<NSNumber *, TLManagementPendingRequest *> *pendingRequests;
 @property (readonly, nonnull) NSMutableArray<TLAssertionIQ *> *pendingAssertions;
 @property (nullable) NSUUID *applicationId;
@@ -106,13 +114,17 @@ static const int ddLogLevel = DDLogLevelWarning;
 @property (nullable) NSString* pushNotificationRemoteToken;
 @property BOOL setPushNotificationTokenDone;
 @property BOOL mustCleanEnvironment;
-@property BOOL checkPreviousCrash;
 @property (nonnull) NSMutableArray *events;
-@property (nullable) TLJobId *refreshJobId;
+@property (nullable) TLJobId *refreshJobId;      // Guarded by @synchronized(self).
+@property (nullable) TLJobId *validateJobId;     // Guarded by @synchronized(self).
 @property int64_t firstAssertionTime;
 @property int assertionCount;
 
 - (void)runRefreshJob;
+- (void)retryValidateConfiguration;
+- (void)scheduleRefreshWithDelay:(NSTimeInterval)delay;
+- (void)scheduleValidateRetry;
+- (void)cancelJobs;
 
 @end
 
@@ -128,45 +140,6 @@ static TLBinaryPacketIQSerializer *IQ_ON_SET_PUSH_TOKEN_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_UPDATE_CONFIGURATION_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_LOG_EVENT_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_FEEDBACK_SERIALIZER = nil;
-
-static NSString *crashFile;
-
-void uncaughtExceptionHandler(NSException *exception) {
-    DDLogError(@"Twinlife Oops: %@", exception);
-
-    if (crashFile) {
-        int crashFd = open([crashFile UTF8String], O_CREAT | O_RDWR | O_TRUNC, 0600);
-        if (crashFd >= 0) {
-            char buffer[256];
-            const char *s = [exception.name UTF8String];
-            if (s) {
-                strncpy(buffer, s, sizeof(buffer));
-                strncat(buffer, " ", 1);
-            } else {
-                strncat(buffer, "Unknown exception name", 40);
-            }
-            s = [exception.reason UTF8String];
-            if (s) {
-                strncat(buffer, s, 128);
-            }
-            strncat(buffer, "\n", 1);
-            strncat(buffer, "Exception\n", 20);
-            write(crashFd, buffer, strlen(buffer));
-
-            for (NSString *sym in [exception callStackSymbols]) {
-                const char *s = [sym UTF8String];
-                
-                write(crashFd, s, strlen(s));
-                write(crashFd, "\n", 1);
-            }
-            close(crashFd);
-            DDLogError(@"Crash information saved in %@", crashFile);
-        }
-
-        DDLogError(@"Stack Trace: %@", [exception callStackSymbols]);
-        // Internal error reporting
-    }
-}
 
 //
 // Interface: TLManagementServiceAssertPoint ()
@@ -187,11 +160,12 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 
 @implementation TLManagementJob
 
-- (nonnull instancetype)initWithService:(nonnull TLManagementService *)service {
+- (nonnull instancetype)initWithService:(nonnull TLManagementService *)service validate:(BOOL)validate {
 
     self = [super init];
     if (self) {
         _service = service;
+        _validate = validate;
     }
 
     return self;
@@ -200,7 +174,11 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)runJob {
     DDLogVerbose(@"%@ runJob", LOG_TAG);
 
-    [self.service runRefreshJob];
+    if (self.validate) {
+        [self.service retryValidateConfiguration];
+    } else {
+        [self.service runRefreshJob];
+    }
 }
 
 @end
@@ -296,6 +274,40 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 @end
 
 //
+// Implementation: TLManagementValidatePendingRequest
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLManagementValidatePendingRequest"
+
+@implementation TLManagementValidatePendingRequest
+
+@end
+
+//
+// Implementation: TLManagementPushTokenPendingRequest
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLManagementPushTokenPendingRequest"
+
+@implementation TLManagementPushTokenPendingRequest
+
+- (nonnull instancetype)initWithVariant:(nonnull NSString *)variant token:(nonnull NSString *)token remoteToken:(nullable NSString *)remoteToken {
+    DDLogVerbose(@"%@ initWithVariant: %@ token: %@ remoteToken: %@", LOG_TAG, variant, token, remoteToken);
+    
+    self = [super init];
+    if (self) {
+        _variant = variant;
+        _token = token;
+        _remoteToken = remoteToken;
+    }
+    return self;
+}
+
+@end
+
+//
 // Implementation: TLManagementFeedbackPendingRequest
 //
 
@@ -317,6 +329,63 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 @end
 
 //
+// TLConfiguration
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLConfiguration"
+
+@implementation TLConfiguration
+
+- (nonnull instancetype)init {
+    DDLogVerbose(@"%@ init", LOG_TAG);
+    
+    self = [super init];
+    
+    _maxSentFrameSize = TL_BASE_SERVICE_IMPL_MAX_FRAME_SIZE;
+    _maxSentFrameRate = TL_BASE_SERVICE_IMPL_MAX_FRAME_RATE;
+    _maxReceivedFrameSize = TL_BASE_SERVICE_IMPL_MAX_FRAME_SIZE;
+    _maxReceivedFrameRate = TL_BASE_SERVICE_IMPL_MAX_FRAME_RATE;
+    _turnServers = [[NSMutableArray alloc] initWithCapacity:4];
+    _hostnames = [[NSArray alloc] init];
+    _environmentId = nil;
+    return self;
+}
+
+- (BOOL)isUpdatedConfiguration:(nonnull TLConfiguration *)configuration {
+    DDLogVerbose(@"%@ isUpdatedConfiguration: %@", LOG_TAG, configuration);
+    
+    if (self.maxSentFrameSize != configuration.maxSentFrameSize) {
+        return YES;
+    }
+    if (self.maxSentFrameRate != configuration.maxSentFrameRate) {
+        return YES;
+    }
+    if (self.maxReceivedFrameRate != configuration.maxReceivedFrameRate) {
+        return YES;
+    }
+    if (self.maxReceivedFrameSize != configuration.maxReceivedFrameSize) {
+        return YES;
+    }
+    
+    // Don't compare the turnServer configuration: we don't save them.
+    return NO;
+}
+
+- (NSString *)description {
+    
+    NSMutableString* string = [NSMutableString stringWithCapacity:1024];
+    [string appendString:@"TLConfiguration\n"];
+    [string appendFormat:@" maxSentFrameSize=%d\n", self.maxSentFrameSize];
+    [string appendFormat:@" maxSentFrameRate=%d\n", self.maxSentFrameRate];
+    [string appendFormat:@" maxReceivedFrameSize=%d\n", self.maxReceivedFrameSize];
+    [string appendFormat:@" maxReceivedFrameRate=%d\n", self.maxReceivedFrameRate];
+    return string;
+}
+
+@end
+
+//
 // Implementation: TLManagementService
 //
 
@@ -327,16 +396,16 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 
 + (void)initialize {
     
-    IQ_VALIDATE_CONFIGURATION_SERIALIZER = [[TLValidateConfigurationIQSerializer alloc] initWithSchema:VALIDATE_CONFIGURATION_SCHEMA_ID schemaVersion:2];
+    IQ_VALIDATE_CONFIGURATION_SERIALIZER = [[TLValidateConfigurationIQSerializer alloc] initWithSchema:VALIDATE_CONFIGURATION_SCHEMA_ID schemaVersion:3];
     IQ_SET_PUSH_TOKEN_SERIALIZER = [[TLSetPushTokenIQSerializer alloc] initWithSchema:SET_PUSH_TOKEN_SCHEMA_ID schemaVersion:1];
-    IQ_UPDATE_CONFIGURATION_SERIALIZER = [[TLUpdateConfigurationIQSerializer alloc] initWithSchema:UPDATE_CONFIGURATION_SCHEMA_ID schemaVersion:2];
+    IQ_UPDATE_CONFIGURATION_SERIALIZER = [[TLUpdateConfigurationIQSerializer alloc] initWithSchema:UPDATE_CONFIGURATION_SCHEMA_ID schemaVersion:3];
     IQ_LOG_EVENT_SERIALIZER = [[TLLogEventIQSerializer alloc] initWithSchema:LOG_EVENT_SCHEMA_ID schemaVersion:1];
     IQ_FEEDBACK_SERIALIZER = [[TLFeedbackIQSerializer alloc] initWithSchema:FEEDBACK_SCHEMA_ID schemaVersion:1];
     IQ_ASSERTION_SERIALIZER = [[TLAssertionIQSerializer alloc] initWithSchema:ASSERTION_SCHEMA_ID schemaVersion:1];
 
-    IQ_ON_VALIDATE_CONFIGURATION_SERIALIZER = [[TLOnValidateConfigurationIQSerializer alloc] initWithSchema:ON_VALIDATE_CONFIGURATION_SCHEMA_ID schemaVersion:2];
+    IQ_ON_VALIDATE_CONFIGURATION_SERIALIZER = [[TLOnValidateConfigurationIQSerializer alloc] initWithSchema:ON_VALIDATE_CONFIGURATION_SCHEMA_ID schemaVersion:3];
     IQ_ON_SET_PUSH_TOKEN_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_SET_PUSH_TOKEN_SCHEMA_ID schemaVersion:1];
-    IQ_ON_UPDATE_CONFIGURATION_SERIALIZER = [[TLOnValidateConfigurationIQSerializer alloc] initWithSchema:ON_UPDATE_CONFIGURATION_SCHEMA_ID schemaVersion:2];
+    IQ_ON_UPDATE_CONFIGURATION_SERIALIZER = [[TLOnValidateConfigurationIQSerializer alloc] initWithSchema:ON_UPDATE_CONFIGURATION_SCHEMA_ID schemaVersion:3];
     IQ_ON_LOG_EVENT_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_LOG_EVENT_SCHEMA_ID schemaVersion:1];
     IQ_ON_FEEDBACK_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_FEEDBACK_SCHEMA_ID schemaVersion:1];
 }
@@ -359,7 +428,8 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
         _pendingAssertions = [[NSMutableArray alloc] init];
         _serializerFactory = twinlife.serializerFactory;
         _pendingRequests = [[NSMutableDictionary alloc] init];
-        _managementJob = [[TLManagementJob alloc] initWithService:self];
+        _managementJob = [[TLManagementJob alloc] initWithService:self validate:NO];
+        _validateJob = [[TLManagementJob alloc] initWithService:self validate:YES];
         _firstAssertionTime = 0;
         _assertionCount = 0;
 
@@ -379,40 +449,6 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
         [twinlife addPacketListener:IQ_ON_FEEDBACK_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
             [self onFeedbackWithIQ:iq];
         }];
-
-        NSFileManager *fileManager = [NSFileManager defaultManager];
-        NSURL *appDir = [[fileManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] objectAtIndex:0];
-        NSString *prevCrashPath = [appDir URLByAppendingPathComponent:@"twinlife-crash.stamp"].path;
-        int64_t lastCrashStamp = 0;
-
-        // Check if a previous crash occurred and protect to report at most 1 crash per day.
-        if ([fileManager fileExistsAtPath:prevCrashPath]) {
-            NSDictionary* fileAttribs = [[NSFileManager defaultManager] attributesOfItemAtPath:prevCrashPath error:nil];
-
-            if (fileAttribs) {
-                NSDate *result = [fileAttribs objectForKey:NSFileCreationDate];
-                if (result) {
-                    lastCrashStamp = [result timeIntervalSince1970];
-                    int64_t now = [[NSDate date] timeIntervalSince1970];
-                    if (lastCrashStamp + 1 < now) {
-                        // This crash is old, we can forget about it.
-                        [fileManager removeItemAtPath:prevCrashPath error:nil];
-                        lastCrashStamp = 0;
-                    }
-                }
-            }
-        }
-
-        // Install crash handler.
-        if (lastCrashStamp == 0) {
-            NSString *crashPath = [appDir URLByAppendingPathComponent:@"twinlife-crash.txt"].path;
-
-            crashFile = crashPath;
-            NSSetUncaughtExceptionHandler(&uncaughtExceptionHandler);
-            _checkPreviousCrash = YES;
-        } else {
-            _checkPreviousCrash = NO;
-        }
     }
     return self;
 }
@@ -423,12 +459,15 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
     DDLogVerbose(@"%@ configure: %@", LOG_TAG, baseServiceConfiguration);
     
     TLManagementServiceConfiguration* managementServiceConfiguration = [[TLManagementServiceConfiguration alloc] init];
-    TLManagementServiceConfiguration* serviceConfiguration = (TLManagementServiceConfiguration *) baseServiceConfiguration;
-    managementServiceConfiguration.serviceOn = serviceConfiguration.isServiceOn;
-    managementServiceConfiguration.saveEnvironment = serviceConfiguration.saveEnvironment;
+    if ([baseServiceConfiguration isKindOfClass:[TLManagementServiceConfiguration class]]) {
+        TLManagementServiceConfiguration* serviceConfiguration = (TLManagementServiceConfiguration *) baseServiceConfiguration;
+        managementServiceConfiguration.serviceOn = serviceConfiguration.isServiceOn;
+        managementServiceConfiguration.saveEnvironment = serviceConfiguration.saveEnvironment;
+    }
     self.configured = YES;
     self.saveEnvironment = managementServiceConfiguration.saveEnvironment;
     self.serviceConfiguration = managementServiceConfiguration;
+    // Only the main application saves the environment: it is also the only one that reports the voip capability.
     self.enableAudioVideo = managementServiceConfiguration.saveEnvironment;
     self.serviceOn = managementServiceConfiguration.isServiceOn;
     self.applicationId = applicationId;
@@ -463,7 +502,7 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
         }
     }
 
-    self.configuration = [[TLBaseServiceImplConfiguration alloc] init];
+    self.configuration = [[TLConfiguration alloc] init];
     
     self.pushNotificationVariant = [userDefaults stringForKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_NOTIFICATION_VARIANT];
     self.pushNotificationVoIPToken = [userDefaults stringForKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_NOTIFICATION_TOKEN];
@@ -481,11 +520,10 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)onDisconnect {
     DDLogVerbose(@"%@ onDisconnect", LOG_TAG);
     
+    [super onDisconnect];
+    
     self.validatedConfiguration = NO;
-    if (self.refreshJobId) {
-        [self.refreshJobId cancel];
-        self.refreshJobId = nil;
-    }
+    [self cancelJobs];
 }
 
 - (void)onSignIn {
@@ -499,23 +537,24 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)onSignOut {
     DDLogVerbose(@"%@ onSignOut", LOG_TAG);
     
+    // Send the pending events while we are still signed in (the connection is closed after the sign out).
+    [self sendEvents:YES];
+    
     [super onSignOut];
     
     self.validatedConfiguration = NO;
+    [self cancelJobs];
     
     // Invalidate the environment and push tokens in case we try to connect again.
-    self.environmentId = nil;
-    self.pushNotificationRemoteToken = nil;
-    self.pushNotificationVariant = nil;
-    self.pushNotificationVoIPToken = nil;
-    self.pushNotificationRemoteToken = nil;
-    
     // For iOS 13, force a 'wait' token so that the server will not try to use the PushKit to wakeup
     // the device for new messages: we must not use PushKit until we can use a valid APNS token.
     // For iOS < 13, the remote APNS token is nil and must not be used (see Notification Service app extension).
-    self.pushNotificationRemoteToken = TL_MANAGEMENT_SERVICE_PUSH_NOTIFICATION_APNS_WAIT;
-    
-    [self sendEvents:YES];
+    self.environmentId = nil;
+    @synchronized (self) {
+        self.pushNotificationVariant = nil;
+        self.pushNotificationVoIPToken = nil;
+        self.pushNotificationRemoteToken = TL_MANAGEMENT_SERVICE_PUSH_NOTIFICATION_APNS_WAIT;
+    }
     
     // Erase all keys to remove everything (both in the AppGroup and in the user defaults).
     [self eraseConfiguration:[TLTwinlife getAppSharedUserDefaults]];
@@ -547,28 +586,37 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)setPushNotificationWithVariant:(NSString *)variant token:(NSString *)token {
     DDLogVerbose(@"%@ setPushNotificationWithVariant %@ token: %@", LOG_TAG, variant, token);
     
-    if ([variant isEqualToString:TL_MANAGEMENT_SERVICE_PUSH_NOTIFICATION_REMOTE_VARIANT]) {
-        if ([token isEqualToString:self.pushNotificationRemoteToken]) {
-            return;
+    // The token can be updated from the main thread while the twinlife queue uses it: update the fields together.
+    NSString *pushNotificationVariant;
+    NSString *pushNotificationVoIPToken;
+    NSString *pushNotificationRemoteToken;
+    @synchronized (self) {
+        if ([variant isEqualToString:TL_MANAGEMENT_SERVICE_PUSH_NOTIFICATION_REMOTE_VARIANT]) {
+            if ([token isEqualToString:self.pushNotificationRemoteToken]) {
+                return;
+            }
+            self.pushNotificationRemoteToken = token;
+        } else {
+            // only one push mechanism at a given time
+            if ([variant isEqualToString:self.pushNotificationVariant] && [token isEqualToString:self.pushNotificationVoIPToken]) {
+                return;
+            }
+            
+            self.pushNotificationVariant = variant;
+            self.pushNotificationVoIPToken = token;
         }
-        self.pushNotificationRemoteToken = token;
-    } else {
-        // only one push mechanism at a given time
-        if ([variant isEqualToString:self.pushNotificationVariant] && [token isEqualToString:self.pushNotificationVoIPToken]) {
-            return;
-        }
-        
-        self.pushNotificationVariant = variant;
-        self.pushNotificationVoIPToken = token;
+        self.setPushNotificationTokenDone = NO;
+        pushNotificationVariant = self.pushNotificationVariant;
+        pushNotificationVoIPToken = self.pushNotificationVoIPToken;
+        pushNotificationRemoteToken = self.pushNotificationRemoteToken;
     }
-    self.setPushNotificationTokenDone = NO;
     
-    if (self.pushNotificationVoIPToken) {
+    if (pushNotificationVoIPToken && pushNotificationVariant) {
         NSUserDefaults *userDefaults = [TLTwinlife getAppSharedUserDefaults];
-        [userDefaults setObject:self.pushNotificationVariant forKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_NOTIFICATION_VARIANT];
-        [userDefaults setObject:self.pushNotificationVoIPToken forKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_NOTIFICATION_TOKEN];
-        if (self.pushNotificationRemoteToken) {
-            [userDefaults setObject:self.pushNotificationRemoteToken forKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_REMOTE_NOTIFICATION_TOKEN];
+        [userDefaults setObject:pushNotificationVariant forKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_NOTIFICATION_VARIANT];
+        [userDefaults setObject:pushNotificationVoIPToken forKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_NOTIFICATION_TOKEN];
+        if (pushNotificationRemoteToken) {
+            [userDefaults setObject:pushNotificationRemoteToken forKey:MANAGEMENT_SERVICE_PREFERENCES_PUSH_REMOTE_NOTIFICATION_TOKEN];
         }
         [userDefaults synchronize];
         
@@ -593,12 +641,7 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
         self.mustCleanEnvironment = YES;
     }
 
-    NSMutableDictionary<NSString *, NSString *> *twinlifeConfiguration = [[NSMutableDictionary alloc] init];
-    for (TLBaseService *baseService in self.twinlife.twinlifeServices) {
-        if ([baseService isServiceOn]) {
-            twinlifeConfiguration[SERVICE_NAMES[baseService.serviceConfiguration.baseServiceId]] = baseService.serviceConfiguration.version;
-        }
-    }
+    NSMutableDictionary<NSString *, NSString *> *twinlifeConfiguration = [self.twinlife getServicesVersion];
     UIDevice *device = [UIDevice currentDevice];
 
     NSMutableString *osName = [NSMutableString stringWithCapacity:256];
@@ -638,7 +681,8 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
     TLErrorStats *errorStats = [serverConnection errorStats];
     NSMutableString *connect = [NSMutableString stringWithCapacity:256];
     if (connectionStats) {
-        [connect appendFormat:@"dnsTime:%lld,tcpTime:%lld,tlsTime:%lld,txnTime:%lld", connectionStats.dnsTime, connectionStats.tcpConnectTime, connectionStats.txnResponseTime, connectionStats.txnResponseTime];
+        // Note: there is no TLS connect time in the iOS connection stats.
+        [connect appendFormat:@"dnsTime:%lld,tcpTime:%lld,txnTime:%lld", connectionStats.dnsTime, connectionStats.tcpConnectTime, connectionStats.txnResponseTime];
     }
 
     if (errorStats) {
@@ -677,14 +721,32 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
             break;
     }
 
-    TLValidateConfigurationIQ *iq = [[TLValidateConfigurationIQ alloc] initWithSerializer:IQ_VALIDATE_CONFIGURATION_SERIALIZER requestId:requestId deviceState:deviceState environmentId:environmentId pushVariant:self.pushNotificationVariant pushToken:self.pushNotificationVoIPToken pushRemoteToken:self.pushNotificationRemoteToken services:twinlifeConfiguration hardwareName:self.twinlife.model osName:osName locale:currentLocale.localeIdentifier capabilities:capabilities configs:configs];
+    // Read the push token and its variant together and remember the request so that it can be sent again
+    // if the response is lost (without the response, we never get online).
+    NSString *pushNotificationVariant;
+    NSString *pushNotificationVoIPToken;
+    NSString *pushNotificationRemoteToken;
+    @synchronized (self) {
+        pushNotificationVariant = self.pushNotificationVariant;
+        pushNotificationVoIPToken = self.pushNotificationVoIPToken;
+        pushNotificationRemoteToken = self.pushNotificationRemoteToken;
+        self.pendingRequests[[NSNumber numberWithLongLong:requestId]] = [[TLManagementValidatePendingRequest alloc] init];
+    }
+
+    TLValidateConfigurationIQ *iq = [[TLValidateConfigurationIQ alloc] initWithSerializer:IQ_VALIDATE_CONFIGURATION_SERIALIZER requestId:requestId deviceState:deviceState environmentId:environmentId pushVariant:pushNotificationVariant pushToken:pushNotificationVoIPToken pushRemoteToken:pushNotificationRemoteToken services:twinlifeConfiguration hardwareName:self.twinlife.model osName:osName locale:currentLocale.localeIdentifier capabilities:capabilities configs:configs];
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
 - (void)updateConfigurationWithRequestId:(int64_t)requestId {
     DDLogVerbose(@"%@ updateConfigurationWithRequestId: %lld", LOG_TAG, requestId);
 
-    TLUpdateConfigurationIQ *iq = [[TLUpdateConfigurationIQ alloc] initWithSerializer:IQ_UPDATE_CONFIGURATION_SERIALIZER requestId:requestId environmentId:self.environmentId];
+    // The environment is known only after the first validate configuration response.
+    NSUUID *environmentId = self.environmentId;
+    if (!environmentId) {
+        return;
+    }
+
+    TLUpdateConfigurationIQ *iq = [[TLUpdateConfigurationIQ alloc] initWithSerializer:IQ_UPDATE_CONFIGURATION_SERIALIZER requestId:requestId environmentId:environmentId];
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
@@ -759,7 +821,7 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 }
 
 - (void)logEventWithEventId:(NSString *)eventId key:(NSString *)key value:(NSString *)value flush:(BOOL)flush {
-    DDLogVerbose(@"%@ logEventWithEventId: %@ value: %@ flush: %@", LOG_TAG, eventId, value, flush ? @"YES" : @"NO");
+    DDLogVerbose(@"%@ logEventWithEventId: %@ key: %@ value: %@ flush: %@", LOG_TAG, eventId, key, value, flush ? @"YES" : @"NO");
     
     @synchronized (self) {
         [self.events addObject:[[TLEvent alloc] initWithEventId:eventId key:key value:value]];
@@ -839,10 +901,10 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
         // Limit to MAX_ASSERTIONS the number of assertions we can report during the last 5 seconds
         // This is a simplified token bucket algorithm but we want to keep consecutive assertions
         // even if the rate is higher than the limit and fills the 5s time slot completely.
-        int64_t dt = timestamp - self.lastDatabaseErrorTime;
+        int64_t dt = timestamp - self.firstAssertionTime;
         if (dt > 5000L) {
             self.assertionCount = 0;
-            self.lastDatabaseErrorTime = timestamp;
+            self.firstAssertionTime = timestamp;
         }
         self.assertionCount++;
         if (self.assertionCount > MAX_ASSERTIONS) {
@@ -863,20 +925,33 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)flushAssertions {
     DDLogVerbose(@"%@ flushAssertions", LOG_TAG);
 
+    // The application id and version are known once the service is configured.
+    NSUUID *applicationId = self.applicationId;
+    TLVersion *applicationVersion = self.applicationVersion;
+    if (!applicationId || !applicationVersion) {
+        return;
+    }
+
     while (1) {
         TLAssertionIQ *assertionIQ;
         @synchronized (self) {
             if (self.pendingAssertions.count == 0) {
                 return;
             }
-            assertionIQ = self.pendingAssertions.lastObject;
-            [self.pendingAssertions removeLastObject];
+            assertionIQ = self.pendingAssertions.firstObject;
+            [self.pendingAssertions removeObjectAtIndex:0];
         }
 
-        assertionIQ.applicationId = self.applicationId;
-        assertionIQ.applicationVersion = self.applicationVersion;
+        assertionIQ.applicationId = applicationId;
+        assertionIQ.applicationVersion = applicationVersion;
         NSData *data = [assertionIQ serializeCompactWithSerializerFactory:self.serializerFactory];
-        [self.serverStream sendWithData:data];
+        if (![self.serverStream sendWithData:data] && !self.signIn) {
+            // We are disconnected: keep the assertion for the next sign in.
+            @synchronized (self) {
+                [self.pendingAssertions insertObject:assertionIQ atIndex:0];
+            }
+            return;
+        }
     }
 }
 
@@ -899,6 +974,14 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 
     TLOnValidateConfigurationIQ *onValidateConfigurationIQ = (TLOnValidateConfigurationIQ *)iq;
 
+    @synchronized (self) {
+        [self.pendingRequests removeObjectForKey:[NSNumber numberWithLongLong:iq.requestId]];
+        if (self.validateJobId) {
+            [self.validateJobId cancel];
+            self.validateJobId = nil;
+        }
+    }
+
     self.validatedConfiguration = YES;
 
     [self updateConfigurationWithIQ:onValidateConfigurationIQ];
@@ -919,21 +1002,6 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
             dispatch_async([self.twinlife twinlifeQueue], ^{
                 [lDelegate onValidateConfigurationWithRequestId:iq.requestId];
             });
-        }
-    }
-
-    if (self.checkPreviousCrash) {
-        self.checkPreviousCrash = NO;
-
-        NSFileManager *fileManager = [NSFileManager defaultManager];
-        if ([fileManager fileExistsAtPath:crashFile]) {
-            // NSMutableString* content = [NSMutableString stringWithContentsOfFile:crashFile encoding:NSUTF8StringEncoding error:NULL];
-            // [self sendProblemReportWithDescription:content exception:nil];
-
-            NSURL *appDir = [[fileManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] objectAtIndex:0];
-            NSString *prevCrashPath = [appDir URLByAppendingPathComponent:@"twinlife-crash.stamp"].path;
-            [fileManager removeItemAtPath:crashFile error:nil];
-            [fileManager createFileAtPath:prevCrashPath contents:nil attributes:nil];
         }
     }
 
@@ -964,8 +1032,21 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 
     [self receivedBinaryIQ:iq];
 
-    // Now we know the server has our push token.
-    self.setPushNotificationTokenDone = YES;
+    NSNumber *lRequestId = [NSNumber numberWithLongLong:iq.requestId];
+    @synchronized (self) {
+        TLManagementPendingRequest *pendingRequest = [self.pendingRequests objectForKey:lRequestId];
+        [self.pendingRequests removeObjectForKey:lRequestId];
+        if ([pendingRequest isKindOfClass:[TLManagementPushTokenPendingRequest class]]) {
+            TLManagementPushTokenPendingRequest *pushTokenRequest = (TLManagementPushTokenPendingRequest *)pendingRequest;
+
+            // Now we know the server has our push token, unless it was changed while the request was pending.
+            if ([pushTokenRequest.variant isEqualToString:self.pushNotificationVariant]
+                && [pushTokenRequest.token isEqualToString:self.pushNotificationVoIPToken]
+                && (pushTokenRequest.remoteToken == self.pushNotificationRemoteToken || [pushTokenRequest.remoteToken isEqualToString:self.pushNotificationRemoteToken])) {
+                self.setPushNotificationTokenDone = YES;
+            }
+        }
+    }
 }
 
 - (void)onLogEventWithIQ:(nonnull TLBinaryPacketIQ *)iq {
@@ -999,11 +1080,12 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)updateConfigurationWithIQ:(nonnull TLOnValidateConfigurationIQ *)iq {
     DDLogVerbose(@"%@ updateConfigurationWithIQ: %@", LOG_TAG, iq);
     
-    TLBaseServiceImplConfiguration *configuration = [[TLBaseServiceImplConfiguration alloc] init];
+    TLConfiguration *configuration = [[TLConfiguration alloc] init];
     configuration.turnServers = iq.turnServers;
     configuration.hostnames = iq.hostnames;
     configuration.features = iq.features;
     configuration.environmentId = iq.environmentId;
+    configuration.attributes = iq.attributes;
 
     if (!self.environmentId) {
         self.environmentId = configuration.environmentId;
@@ -1029,6 +1111,8 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)onErrorWithErrorPacket:(nonnull TLBinaryErrorPacketIQ *)errorPacketIQ {
     DDLogVerbose(@"%@ onErrorWithErrorPacket: %@", LOG_TAG, errorPacketIQ);
 
+    [self receivedBinaryIQ:errorPacketIQ];
+
     NSNumber *lRequestId = [NSNumber numberWithLongLong:errorPacketIQ.requestId];
     TLManagementPendingRequest *pendingRequest;
     @synchronized (self) {
@@ -1039,14 +1123,26 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
     }
     if (!pendingRequest) {
         return;
-    } else if ([pendingRequest isKindOfClass:[TLManagementFeedbackPendingRequest class]]) {
-        TLManagementFeedbackPendingRequest *feedbackPendingRequest = (TLManagementFeedbackPendingRequest *)pendingRequest;
-        feedbackPendingRequest.complete(errorPacketIQ.errorCode);
-    } else if ([pendingRequest isKindOfClass:[TLManagementEventsPendingRequest class]] && (errorPacketIQ.errorCode == TLBaseServiceErrorCodeTimeoutError || errorPacketIQ.errorCode == TLBaseServiceErrorCodeTwinlifeOffline)) {
-        TLManagementEventsPendingRequest *eventsPendingRequest = (TLManagementEventsPendingRequest *)pendingRequest;
+    }
 
+    TLBaseServiceErrorCode errorCode = errorPacketIQ.errorCode;
+    if ([pendingRequest isKindOfClass:[TLManagementFeedbackPendingRequest class]]) {
+        TLManagementFeedbackPendingRequest *feedbackPendingRequest = (TLManagementFeedbackPendingRequest *)pendingRequest;
+        feedbackPendingRequest.complete(errorCode);
+
+    } else if ([pendingRequest isKindOfClass:[TLManagementEventsPendingRequest class]]) {
         // Prepare to send again the events if we failed due to network error.
-        [self.events addObjectsFromArray:eventsPendingRequest.events];
+        if (errorCode == TLBaseServiceErrorCodeTimeoutError || errorCode == TLBaseServiceErrorCodeTwinlifeOffline) {
+            TLManagementEventsPendingRequest *eventsPendingRequest = (TLManagementEventsPendingRequest *)pendingRequest;
+            @synchronized (self) {
+                NSRange range = NSMakeRange(0, eventsPendingRequest.events.count);
+                [self.events insertObjects:eventsPendingRequest.events atIndexes:[NSIndexSet indexSetWithIndexesInRange:range]];
+            }
+        }
+
+    } else if ([pendingRequest isKindOfClass:[TLManagementValidatePendingRequest class]]) {
+        // Without the response we never get online: try again while we are signed in.
+        [self scheduleValidateRetry];
     }
 }
 
@@ -1055,21 +1151,31 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
 - (void)setPushNotificationToken {
     DDLogVerbose(@"%@ setPushNotificationToken", LOG_TAG);
     
-    if (self.setPushNotificationTokenDone) {
+    if (![self isSignIn]) {
         return;
     }
-    if (![self isSignIn] || !self.pushNotificationVariant || !self.pushNotificationVoIPToken || !self.environmentId) {
+    NSUUID *environmentId = self.environmentId;
+    if (!environmentId) {
         return;
     }
-    
-    TLSetPushTokenIQ *iq = [[TLSetPushTokenIQ alloc] initWithSerializer:IQ_SET_PUSH_TOKEN_SERIALIZER requestId:[TLTwinlife newRequestId] environmentId:self.environmentId pushVariant:self.pushNotificationVariant pushToken:self.pushNotificationVoIPToken pushRemoteToken:self.pushNotificationRemoteToken];
+
+    int64_t requestId = [TLTwinlife newRequestId];
+    TLSetPushTokenIQ *iq;
+    @synchronized (self) {
+        if (self.setPushNotificationTokenDone || !self.pushNotificationVariant || !self.pushNotificationVoIPToken) {
+            return;
+        }
+        iq = [[TLSetPushTokenIQ alloc] initWithSerializer:IQ_SET_PUSH_TOKEN_SERIALIZER requestId:requestId environmentId:environmentId pushVariant:self.pushNotificationVariant pushToken:self.pushNotificationVoIPToken pushRemoteToken:self.pushNotificationRemoteToken];
+        self.pendingRequests[[NSNumber numberWithLongLong:requestId]] = [[TLManagementPushTokenPendingRequest alloc] initWithVariant:self.pushNotificationVariant token:self.pushNotificationVoIPToken remoteToken:self.pushNotificationRemoteToken];
+    }
     [self sendBinaryIQ:iq factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
 - (void)sendEvents:(BOOL)flush {
     DDLogVerbose(@"%@ sendEvents: %d", LOG_TAG, flush);
     
-    if (![self.twinlife isTwinlifeOnline]) {
+    // Use the sign in state: the twinlife online flag is cleared before the services are signed out.
+    if (![self isSignIn]) {
         return;
     }
 
@@ -1102,21 +1208,68 @@ TL_CREATE_ASSERT_POINT(ENVIRONMENT, 400)
         ttl = MIN_UPDATE_TTL;
     }
     
-    if (self.refreshJobId) {
-        [self.refreshJobId cancel];
-        self.refreshJobId = nil;
+    // Refresh the configuration before the TURN credentials expire.
+    [self scheduleRefreshWithDelay:ttl / 2.0];
+}
+
+- (void)scheduleRefreshWithDelay:(NSTimeInterval)delay {
+    DDLogVerbose(@"%@ scheduleRefreshWithDelay: %f", LOG_TAG, delay);
+    
+    @synchronized (self) {
+        if (self.refreshJobId) {
+            [self.refreshJobId cancel];
+        }
+        self.refreshJobId = [[self.twinlife getJobService] scheduleWithJob:self.managementJob delay:delay priority:TLJobPriorityMessage];
     }
-    if (ttl > 0) {
-        self.refreshJobId = [[self.twinlife getJobService] scheduleWithJob:self.managementJob delay:ttl / 2 priority:TLJobPriorityMessage];
+}
+
+- (void)scheduleValidateRetry {
+    DDLogVerbose(@"%@ scheduleValidateRetry", LOG_TAG);
+    
+    if (![self isSignIn]) {
+        return;
+    }
+    @synchronized (self) {
+        if (self.validateJobId) {
+            [self.validateJobId cancel];
+        }
+        self.validateJobId = [[self.twinlife getJobService] scheduleWithJob:self.validateJob delay:VALIDATE_RETRY_DELAY priority:TLJobPriorityMessage];
+    }
+}
+
+- (void)cancelJobs {
+    DDLogVerbose(@"%@ cancelJobs", LOG_TAG);
+    
+    @synchronized (self) {
+        if (self.refreshJobId) {
+            [self.refreshJobId cancel];
+            self.refreshJobId = nil;
+        }
+        if (self.validateJobId) {
+            [self.validateJobId cancel];
+            self.validateJobId = nil;
+        }
     }
 }
 
 - (void)runRefreshJob {
     DDLogVerbose(@"%@ runRefreshJob", LOG_TAG);
     
-    self.refreshJobId = nil;
-    [self setRefreshConfigurationWithTimeout:60];
+    // Schedule the next refresh in case the response is lost, the response re-schedules it with the server TTL.
+    [self scheduleRefreshWithDelay:REFRESH_RETRY_DELAY];
     [self updateConfigurationWithRequestId:[TLTwinlife newRequestId]];
+}
+
+- (void)retryValidateConfiguration {
+    DDLogVerbose(@"%@ retryValidateConfiguration", LOG_TAG);
+    
+    @synchronized (self) {
+        self.validateJobId = nil;
+    }
+    if (![self isSignIn] || self.validatedConfiguration) {
+        return;
+    }
+    [self validateConfigurationWithRequestId:[TLTwinlife newRequestId]];
 }
 
 @end

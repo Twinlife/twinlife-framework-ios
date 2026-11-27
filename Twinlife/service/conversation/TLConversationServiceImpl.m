@@ -100,7 +100,6 @@
 #import "TLOnSynchronizeIQ.h"
 #import "TLSendingFileInfo.h"
 #import "TLReceivingFileInfo.h"
-#import "TLTwinlifeImpl.h"
 #import "TLTwincodeInboundService.h"
 #import "TLCryptoServiceImpl.h"
 #import "TLJoinGroupIQ.h"
@@ -1077,7 +1076,7 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     self = [super initWithTwinlife:twinlife];
     
     if (self) {
-        _serviceProvider = [[TLConversationServiceProvider alloc] initWithService:self database:twinlife.databaseService];
+        _serviceProvider = [[TLConversationServiceProvider alloc] initWithObserver:self database:twinlife.databaseService];
         _peerConnectionService = peerConnectionService;
         _peerConnectionId2Conversation = [[NSMutableDictionary alloc] init];
         const char *executorQueueName = "conversationExecutorQueue";
@@ -1270,6 +1269,10 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     self.serviceOn = conversationServiceConfiguration.isServiceOn;
     self.scheduler.enable = conversationServiceConfiguration.enableScheduler;
     self.configured = YES;
+
+    if (self.twinlife.modules) {
+        [self.serviceProvider configureWithModules:self.twinlife.modules];
+    }
 
     // Move the conversation files from the old location to the application shared group container.
     NSString* documentsPath = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) lastObject];
@@ -1619,7 +1622,7 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     if (!connection) {
         [self.peerConnectionService terminatePeerConnectionWithPeerConnectionId:peerConnectionId terminateReason:TLPeerConnectionServiceTerminateReasonBusy];
     } else {
-        TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO videoBell:NO data:YES];
+        TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO data:YES];
         TLOfferToReceive *offerToReceive = [[TLOfferToReceive alloc] initWithAudio:NO video:NO data:YES];
         [self.peerConnectionService createIncomingPeerConnectionWithPeerConnectionId:peerConnectionId subject:conversation.subject peerTwincodeOutbound:peerTwincodeOutbound offer:offer offerToReceive:offerToReceive dataChannelDelegate:self delegate:self withBlock:^(TLBaseServiceErrorCode errorCode, NSUUID *uuid) {
             if (errorCode == TLBaseServiceErrorCodeSuccess) {
@@ -1734,12 +1737,12 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
             }
 
             [self addOperationsWithMap:pendingOperations];
-        } else if (ownerDeleteList.count > 0) {
-            // No member, if we have sent some files, delete them.
-            [self deleteFilesWithDescriptors:ownerDeleteList];
         }
 
         // Cleanup files at the end.
+        if (ownerDeleteList.count > 0) {
+            [self deleteFilesWithDescriptors:ownerDeleteList];
+        }
         if (deleteList.count > 0) {
             [self deleteFilesWithDescriptors:deleteList];
         }
@@ -2110,6 +2113,9 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
             } else if ([forwarded isKindOfClass:[TLFileDescriptor class]]) {
                 operation = [[TLPushFileOperation alloc] initWithConversation:conversationImpl fileDescriptor:(TLFileDescriptor *)forwarded];
 
+            } else if ([forwarded isKindOfClass:[TLTwincodeDescriptor class]]) {
+                operation = [[TLPushTwincodeOperation alloc] initWithConversation:conversationImpl twincodeDescriptor:(TLTwincodeDescriptor *)forwarded];
+
             } else {
                 // Ignore other descriptors
                 break;
@@ -2428,6 +2434,39 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     [self.scheduler addOperations:pendingOperations];
 }
 
+#pragma mark - TLConversationProcessor
+
+- (void)finishOperation:(nullable TLConversationServiceOperation *)operation connection:(nonnull TLConversationConnection *)connection {
+    DDLogVerbose(@"%@ finishOperation: %@ connection: %@", LOG_TAG, operation, connection);
+
+    [self.scheduler finishOperation:operation connection:connection];
+}
+
+- (nonnull NSMutableArray<TLConversationImpl *> *)getConversations:(nonnull id<TLConversation>)conversation sendTo:(nullable NSUUID *)sendTo {
+    DDLogVerbose(@"%@ getConversations: %@ sendTo: %@", LOG_TAG, conversation, sendTo);
+
+    return [TLConversationService getConversations:conversation sendTo:sendTo];
+}
+
+- (nullable TLDescriptor *)createDescriptorWithConversation:(nonnull id<TLConversation>)conversation createBlock:(nonnull TLDescriptor * _Nullable (^)(int64_t descriptorId, int64_t conversationId, int64_t sequenceId))block {
+    DDLogVerbose(@"%@ createDescriptorWithConversation: %@", LOG_TAG, conversation);
+
+    return [self.serviceProvider createDescriptorWithConversation:conversation createBlock:block];
+}
+
+- (void)notifyPushDescriptorWithRequestId:(int64_t)requestId conversation:(nonnull id<TLConversation>)conversation descriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ notifyPushDescriptorWithRequestId: %lld conversation: %@ descriptor: %@", LOG_TAG, requestId, conversation, descriptor);
+
+    for (id delegate in self.delegates) {
+        if ([delegate respondsToSelector:@selector(onPushDescriptorRequestId:conversation:descriptor:)]) {
+            id<TLConversationServiceDelegate> lDelegate = delegate;
+            dispatch_async([self.twinlife twinlifeQueue], ^{
+                [lDelegate onPushDescriptorRequestId:requestId conversation:conversation descriptor:descriptor];
+            });
+        }
+    }
+}
+
 - (void)pushGeolocationWithRequestId:(int64_t)requestId conversation:(nonnull id<TLConversation>)conversation sendTo:(nullable NSUUID *)sendTo replyTo:(nullable TLDescriptorId *)replyTo longitude:(double)longitude latitude:(double)latitude altitude:(double)altitude mapLongitudeDelta:(double)mapLongitudeDelta mapLatitudeDelta:(double)mapLatitudeDelta localMapPath:(NSString *)localMapPath expireTimeout:(int64_t)expireTimeout copyAllowed:(BOOL)copyAllowed {
     DDLogVerbose(@"%@ pushGeolocationWithRequestId: %lld conversation: %@ longitude: %f latitude: %f altitude: %f mapLongitudeDelta: %f mapLatitudeDelta: %f localMapPath: %@ copyAllowed: %@", LOG_TAG, requestId, conversation, longitude, latitude, altitude, mapLongitudeDelta, mapLatitudeDelta, localMapPath, copyAllowed ? @"YES":@"NO");
     
@@ -2682,6 +2721,10 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     
     if (![conversation hasPermissionWithPermission:TLPermissionTypeSendMessage]) {
         [self onErrorWithRequestId:requestId errorCode:TLBaseServiceErrorCodeNoPermission errorParameter:nil];
+        return;
+    }
+    if (choices.count > TL_POLL_DESCRIPTOR_MAX_CHOICE) {
+        [self onErrorWithRequestId:requestId errorCode:TLBaseServiceErrorCodeBadRequest errorParameter:nil];
         return;
     }
 
@@ -4166,7 +4209,7 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
 
     TLTwincodeOutbound *peerTwincodeOutbound = conversation.peerTwincodeOutbound;
     
-    TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO videoBell:NO data:YES];
+    TLOffer *offer = [[TLOffer alloc] initWithAudio:NO video:NO data:YES];
     TLOfferToReceive *offerToReceive = [[TLOfferToReceive alloc] initWithAudio:NO video:NO data:YES];
     [self.peerConnectionService createOutgoingPeerConnectionWithSubject:conversation.subject peerTwincodeOutbound:peerTwincodeOutbound offer:offer offerToReceive:offerToReceive notificationContent:notification dataChannelDelegate:self delegate:self withBlock:^(TLBaseServiceErrorCode errorCode, NSUUID *peerConnectionId) {
         if (!peerConnectionId) {
@@ -4251,12 +4294,12 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     @synchronized(self) {
         state = [connection state];
         retryImmediately = retryImmediately && state == TLConversationStateOpen;
+        if (peerConnectionId) {
+            [self.peerConnectionId2Conversation removeObjectForKey:peerConnectionId];
+        }
         if (![connection closeWithPeerConnectionId:peerConnectionId isIncoming:&isIncoming]) {
             DDLogInfo(@"%@ conversation close one direction still opened: %@ terminateReason: %d", LOG_TAG, peerConnectionId, terminateReason);
             return;
-        }
-        if (peerConnectionId) {
-            [self.peerConnectionId2Conversation removeObjectForKey:peerConnectionId];
         }
         receivingFiles = connection.receivingFiles;
         sendingFiles = connection.sendingFiles;
@@ -4564,10 +4607,22 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
         [groupConversation delMemberWithTwincodeId:conversationImpl.peerTwincodeOutboundId];
     }
     
-    [self.scheduler removeOperationsWithConversation:conversationImpl deletedOperations:nil];
+    [self.scheduler deleteConversationWithConversation:conversationImpl];
     [self.serviceProvider deleteConversationWithConversation:conversationImpl];
     [self deleteFilesWithConversation:conversationImpl];
     // @todo: we should notify here that a conversation was removed.
+}
+
+- (nonnull TLSerializerFactory *)serializerFactory {
+    DDLogVerbose(@"%@ serializerFactory", LOG_TAG);
+
+    return self.twinlife.serializerFactory;
+}
+
+- (BOOL)isProcessActive:(int)lockIdentifier date:(int64_t)date {
+    DDLogVerbose(@"%@ isProcessActive: %d date: %lld", LOG_TAG, lockIdentifier, date);
+
+    return [self.twinlife isProcessActive:lockIdentifier date:date];
 }
 
 - (void)notifyDeletedConversationWithList:(nonnull NSArray<TLConversationImpl *> *)list {
@@ -4575,7 +4630,7 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
 
     dispatch_async([self.twinlife twinlifeQueue], ^{
         for (TLConversationImpl *conversation in list) {
-            [self.scheduler removeOperationsWithConversation:conversation deletedOperations:nil];
+            [self.scheduler deleteConversationWithConversation:conversation];
 
             // If there is a P2P connection for this conversation, close it.
             TLConversationConnection *connection = conversation.connection;
@@ -4641,13 +4696,11 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     DDLogVerbose(@"%@ operationNotSupportedWithConnection: %@", LOG_TAG, descriptor);
 
     if (descriptor) {
-        descriptor.sentTimestamp = -1;
         descriptor.receivedTimestamp = -1;
         descriptor.readTimestamp = -1;
         [self updateWithDescriptor:descriptor conversation:connection.conversation];
         [self.serviceProvider setAnnotationWithDescriptor:descriptor peerTwincodeOutbound:connection.conversation.peerTwincodeOutbound type:TLDescriptorAnnotationTypeError value:[TLConversationService fromErrorCode:TLBaseServiceErrorCodeFeatureNotSupportedByPeer]];
     }
-    [self onErrorWithRequestId:[TLBaseService DEFAULT_REQUEST_ID] errorCode:TLBaseServiceErrorCodeFeatureNotSupportedByPeer errorParameter:[connection.conversation.uuid UUIDString]];
 
     return TLBaseServiceErrorCodeFeatureNotSupportedByPeer;
 }
@@ -4695,8 +4748,12 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
 
 - (void)executeFirstOperationWithConversation:(nonnull TLConversationImpl *)conversation operation:(nonnull TLConversationServiceOperation *)operation {
     DDLogVerbose(@"%@ executeFirstOperationWithConversation: %@", LOG_TAG, conversation);
-    
+
     dispatch_async(self.executorQueue, ^{
+        // The operation was already sent and is waiting for its response: don't execute it twice.
+        if (operation.requestId != OPERATION_NO_REQUEST_ID) {
+            return;
+        }
         if ([operation isInvokeTwincode]) {
             TLBaseServiceErrorCode errorCode = [operation executeInvokeWithConversation:conversation conversationService:self];
             if (errorCode != TLBaseServiceErrorCodeQueued) {
@@ -4757,16 +4814,39 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
 
 - (void)sendOperationInternalWithConnection:(nonnull TLConversationConnection *)connection operation:(TLConversationServiceOperation *)operation {
     DDLogVerbose(@"%@ sendOperationInternalWithConnection: %@", LOG_TAG, connection);
-    
+
+    // The operation was already executed by another task.
+    if (operation.requestId != OPERATION_NO_REQUEST_ID) {
+        return;
+    }
+
+    TLConversationImpl *conversationImpl = connection.conversation;
+    BOOL isInvoke = [operation isInvokeTwincode];
+    if (!isInvoke) {
+        // The P2P connection was closed or replaced after the operation was scheduled: the close has
+        // reset the operations and the scheduler will execute them with the next P2P connection.
+        BOOL isCurrent;
+        @synchronized(self) {
+            isCurrent = conversationImpl.connection == connection && [connection state] == TLConversationStateOpen;
+        }
+        if (!isCurrent) {
+            return;
+        }
+    }
     @try {
         TLBaseServiceErrorCode errorCode;
-        if ([operation isInvokeTwincode]) {
-            errorCode = [operation executeInvokeWithConversation:connection.conversation conversationService:self];
+        if (isInvoke) {
+            errorCode = [operation executeInvokeWithConversation:conversationImpl conversationService:self];
         } else {
             errorCode = [operation executeWithConnection:connection];
         }
         if (errorCode != TLBaseServiceErrorCodeQueued) {
             [self.scheduler finishOperation:operation connection:connection];
+
+        } else if (!isInvoke && !connection.peerConnectionId) {
+            // The P2P connection was closed while we executed the operation and the packet was dropped.
+            // If the close has reset the operations before we assigned the request id, nobody will reset it.
+            [self.scheduler resetOperation:operation connection:connection];
         }
 
     } @catch (NSException *exception) {
@@ -6184,23 +6264,27 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
 
     if (iq.memberTwincodeId && iq.publicKey) {
         // Invitation was accepted: get the signed twincode and verify it.
+        TLConversationImpl *conversationImpl = connection.conversation;
         [self.twincodeOutboundService getSignedTwincodeWithTwincodeId:iq.memberTwincodeId publicKey:iq.publicKey keyIndex:1 secretKey:iq.secretKey trustMethod:TLTrustMethodPeer withBlock:^(TLBaseServiceErrorCode errorCode, TLTwincodeOutbound *twincodeOutbound) {
 
             // If we are offline or timed out don't acknowledge the joinIQ: the peer must retry
             // (we must force a close of the P2P connection in case it is still opened).
             if (errorCode == TLBaseServiceErrorCodeTwinlifeOffline) {
-                [self closeWithPeerConnectionId:connection.peerConnectionId terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                if (connection == conversationImpl.connection) {
+                    [self closeWithConnection:connection terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                }
                 return;
             }
 
-            TLConversationImpl *conversationImpl = connection.conversation;
             if (twincodeOutbound) {
                 [self.groupManager processJoinGroupAsyncWithConversation:conversationImpl groupTwincodeId:iq.groupTwincodeId memberTwincode:twincodeOutbound descriptorId:iq.invitationDescriptorId publicKey:iq.publicKey withBlock:^(TLBaseServiceErrorCode errorCode, TLGroupJoinResult *joinResult) {
 
                     // If we are offline or timed out don't acknowledge the joinIQ: the peer must retry
                     // (we must force a close of the P2P connection in case it is still opened).
                     if (errorCode == TLBaseServiceErrorCodeTwinlifeOffline) {
-                        [self closeWithPeerConnectionId:connection.peerConnectionId terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                        if (connection == conversationImpl.connection) {
+                            [self closeWithConnection:connection terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                        }
                         return;
                     }
 
@@ -6254,17 +6338,19 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     }
     if (joinGroupIQ.memberTwincodeId && status == TLInvitationDescriptorStatusTypeAccepted) {
         // Invitation was accepted: get the twincode.
+        TLConversationImpl *conversation = connection.conversation;
         [self.twincodeOutboundService getTwincodeWithTwincodeId:joinGroupIQ.memberTwincodeId refreshPeriod:TL_REFRESH_PERIOD withBlock:^(TLBaseServiceErrorCode errorCode, TLTwincodeOutbound *twincodeOutbound) {
 
             // If we are offline or timed out don't acknowledge the joinIQ: the peer must retry
             // (we must force a close of the P2P connection in case it is still opened).
             if (errorCode == TLBaseServiceErrorCodeTwinlifeOffline) {
-                [self closeWithPeerConnectionId:connection.peerConnectionId terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                if (connection == conversation.connection) {
+                    [self closeWithConnection:connection terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                }
                 return;
             }
 
             TLGroupJoinResult *joinResult;
-            TLConversationImpl *conversation = connection.conversation;
             if (!twincodeOutbound) {
                 // New member twincode does not exist, reject the invitation if we have one.
                 if (descriptorId) {
@@ -7023,12 +7109,15 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     if (operation && [operation isKindOfClass:[TLGroupJoinOperation class]]) {
         TLGroupJoinOperation *groupOperation = (TLGroupJoinOperation *)operation;
         if (onJoinGroupIQ.inviterTwincodeId && onJoinGroupIQ.publicKey) {
+            TLConversationImpl *conversation = connection.conversation;
             [self.twincodeOutboundService getSignedTwincodeWithTwincodeId:onJoinGroupIQ.inviterTwincodeId publicKey:onJoinGroupIQ.publicKey keyIndex:1 secretKey:onJoinGroupIQ.secretKey trustMethod:TLTrustMethodPeer withBlock:^(TLBaseServiceErrorCode errorCode, TLTwincodeOutbound *twincodeOutbound) {
                 
                 // If we are offline or timed out don't finish the operation: we must retry it.
                 // (we must force a close of the P2P connection in case it is still opened).
                 if (errorCode == TLBaseServiceErrorCodeTwinlifeOffline) {
-                    [self closeWithPeerConnectionId:connection.peerConnectionId terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                    if (connection == conversation.connection) {
+                        [self closeWithConnection:connection terminateReason:TLPeerConnectionServiceTerminateReasonConnectivityError];
+                    }
                     return;
                 }
 
@@ -7279,8 +7368,15 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
 - (nullable NSString *)getPathWithDescriptor:(nonnull TLDescriptor *)descriptor extension:(nullable NSString*)extension {
     DDLogVerbose(@"%@ getPathWithDescriptor: %@", LOG_TAG, descriptor);
     
-    NSString *path;
     TLDescriptorId *descriptorId = descriptor.descriptorId;
+
+    // The extension could be provided by the peer: refuse to create a file outside of the conversation directory.
+    if (extension && ![TLFileDescriptor checkExtension:extension]) {
+        DDLogError(@"%@ getPathWithDescriptor: invalid file extension for %@", LOG_TAG, descriptorId);
+        return nil;
+    }
+
+    NSString *path;
     if (extension) {
         path = [NSString stringWithFormat:@"Conversations/%@/%lld.%@", [descriptorId.twincodeOutboundId UUIDString], descriptorId.sequenceId, extension];
     } else {
@@ -7453,7 +7549,7 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     NSString *extension = nil;
     NSString *name = nil;
     int64_t length = -1;
-    extension = [path pathExtension];
+    extension = [TLFileDescriptor checkExtension:[path pathExtension]];
     name = [path lastPathComponent];
     length = [[[fileManager attributesOfItemAtPath:path error:nil] objectForKey:NSFileSize] longLongValue];
     TLDescriptorId *descriptorId = [[TLDescriptorId alloc] initWithId:0 twincodeOutboundId:conversation.twincodeOutboundId sequenceId:[self newSequenceId]];

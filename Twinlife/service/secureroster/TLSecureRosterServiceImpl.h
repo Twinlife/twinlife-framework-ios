@@ -13,20 +13,10 @@
 @protocol TLGroupConversation;
 
 //
-// Forward declarations for pending requests
-//
-@class TLSecureRosterPendingRequest;
-@class TLCreateRosterPendingRequest;
-@class TLListRosterPendingRequest;
-@class TLRosterPendingRequest;
-
-//
 // Interface: TLSecureRosterService ()
 //
 
 @interface TLSecureRosterService ()
-
-+ (void)initialize;
 
 - (void)addMembersWithRosterId:(nonnull TLRosterId *)rosterId
                      signingMember:(nonnull TLTwincodeOutbound *)signingMember

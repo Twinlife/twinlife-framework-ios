@@ -218,16 +218,16 @@ static const int ddLogLevel = DDLogLevelWarning;
     return self;
 }
 
-- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder {
+- (void)backupWithBinaryEncoder:(nonnull TLBinaryEncoder *)encoder snapshot:(nonnull TLBackupSnapshot *)snapshot {
     DDLogVerbose(@"%@ backupWithBinaryEncoder: %@", LOG_TAG, encoder);
 
-    for (id<TLRepositoryObject> repositoryObject in [self.repositoryService getLocalObjectsWithSupportedSchemaIds:self.supportedSchemaIds]) {
+    for (id<TLRepositoryObject> repositoryObject in [snapshot getObjectsWithSupportedSchemaIds:self.supportedSchemaIds]) {
         [encoder writeUUID:TL_REPOSITORY_OBJECT_BACKUP_SCHEMA_ID];
         [encoder writeInt:TL_REPOSITORY_OBJECT_BACKUP_SCHEMA_VERSION];
         [encoder writeUUID:repositoryObject.identifier.schemaId];
         [encoder writeLong:repositoryObject.identifier.identifier];
         [encoder writeUUID:repositoryObject.objectId];
-        [encoder writeLong:repositoryObject.modificationDate]; // TODO BKP: creation date
+        [encoder writeLong:repositoryObject.creationDate];
         [encoder writeLong:repositoryObject.modificationDate];
         //TODO BKP: flags?
         [encoder writeAttributes:[repositoryObject attributesWithAll:YES]];

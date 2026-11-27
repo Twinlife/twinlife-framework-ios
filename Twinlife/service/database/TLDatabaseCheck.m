@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024 twinlife SA.
+ *  Copyright (c) 2024-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -427,7 +427,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define CHECK_TWINCODES_IN @"TIN:"
 
 + (nullable TLDatabaseCheck *)dumpTwincodesInWithDatabase:(nonnull FMDatabase *)database {
-    DDLogVerbose(@"%@ dumpTwincodesWithDatabase: %@", LOG_TAG, database);
+    DDLogVerbose(@"%@ dumpTwincodesInWithDatabase: %@", LOG_TAG, database);
 
     @try {
         FMResultSet *resultSet;
@@ -614,16 +614,16 @@ static const int ddLogLevel = DDLogLevelWarning;
 
         resultSet = [database executeQuery:@"SELECT"
                 " d.cid, d.twincodeOutbound,"
-                " SUM(CASE WHEN d.receiveDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.receiveDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.receiveDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.receiveDate - d.creationDate > 310000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.receiveDate - d.creationDate > 310000 THEN d.receiveDate - d.creationDate ELSE 0 END),"
-                " SUM(CASE WHEN d.sendDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.sendDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.sendDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.sendDate - d.creationDate > 310000 THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN d.sendDate - d.creationDate > 310000 THEN d.sendDate - d.creationDate ELSE 0 END)"
+                " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate >= 310000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate >= 310000 THEN d.receiveDate - d.creationDate ELSE 0 END),"
+                " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate >= 310000 THEN 1 ELSE 0 END),"
+                " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate >= 310000 THEN d.sendDate - d.creationDate ELSE 0 END)"
                 " FROM descriptor AS d"
                 " INNER JOIN conversation AS c on d.cid = c.id"
                 " WHERE d.creationDate > ?"

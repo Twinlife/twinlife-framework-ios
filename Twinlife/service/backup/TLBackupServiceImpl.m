@@ -11,6 +11,7 @@
 #import "TLBaseServiceImpl.h"
 #import "TLAccountServiceImpl.h"
 #import "TLBackupExecutor.h"
+#import "TLBackupSnapshot.h"
 #import "TLRestoreExecutor.h"
 #import "TLVerifyExecutor.h"
 #import "TLBackupInfo.h"
@@ -74,16 +75,35 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
 
 @interface TLBackupService ()
 
-@property (nonatomic, nullable) TLBackupExecutor *backupExecutor;
-@property (nonatomic, nullable) TLRestoreExecutor *restoreExecutor;
-@property (nonatomic, nullable) TLVerifyExecutor *verifyExecutor;
+// Only one backup, restore or verify can run at a time: they are started with operationLock held.
+@property (nonnull, readonly) NSObject *operationLock;
+@property (nullable) TLBackupExecutor *backupExecutor;
+@property (nullable) TLRestoreExecutor *restoreExecutor;
+@property (nullable) TLVerifyExecutor *verifyExecutor;
 
 @end
 
 @implementation TLBackupService
 
+- (nonnull instancetype)initWithTwinlife:(nonnull TLTwinlife *)twinlife {
+    DDLogVerbose(@"%@ initWithTwinlife: %@", LOG_TAG, twinlife);
+
+    self = [super initWithTwinlife:twinlife];
+    if (self) {
+        _operationLock = [[NSObject alloc] init];
+    }
+    return self;
+}
+
 + (nonnull NSString *)VERSION {
     return BACKUP_SERVICE_VERSION;
+}
+
++ (BOOL)isCancelableWithRestoreState:(TLRestoreState)restoreState {
+    return restoreState != TLRestoreStateServerCommit &&
+            restoreState != TLRestoreStateLocalCommit &&
+            restoreState != TLRestoreStateSyncingObjects &&
+            restoreState != TLRestoreStateTerminated;
 }
 
 + (nonnull NSData *)getFileSignature {
@@ -103,11 +123,25 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
     self.configured = YES;
 }
 
+- (void)onTwinlifeReady {
+    DDLogVerbose(@"%@ onTwinlifeReady", LOG_TAG);
+
+    [super onTwinlifeReady];
+
+    // Remove the database snapshot of a backup that was interrupted and the backup files
+    // of previous backups (they are kept until an application they were shared with has read them).
+    if (!self.backupExecutor) {
+        [TLBackupSnapshot deleteFilesWithTwinlife:self.twinlife];
+        [TLBackupExecutor deleteBackupFiles];
+    }
+}
+
 - (void)onTwinlifeOnline {
     DDLogVerbose(@"%@ onTwinlifeOnline", LOG_TAG);
     
-    if (self.restoreExecutor) {
-        [self.restoreExecutor onTwinlifeOnline];
+    TLRestoreExecutor *restoreExecutor = self.restoreExecutor;
+    if (restoreExecutor) {
+        [restoreExecutor onTwinlifeOnline];
     }
 }
 
@@ -119,9 +153,17 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
         return;
     }
     
-    self.backupExecutor = [[TLBackupExecutor alloc] initWithBackupService:self twinlife:self.twinlife password:password supportedSchemaIds:supportedSchemaIds];
-    
-    [self.backupExecutor startBackup];
+    TLBackupExecutor *backupExecutor;
+    @synchronized (self.operationLock) {
+        if ([self isOperationInProgress]) {
+            DDLogWarn(@"%@ A backup, restore or verify is in progress, ignoring backup request", LOG_TAG);
+            return;
+        }
+        
+        backupExecutor = [[TLBackupExecutor alloc] initWithBackupService:self twinlife:self.twinlife password:password supportedSchemaIds:supportedSchemaIds];
+        self.backupExecutor = backupExecutor;
+    }
+    [backupExecutor startBackup];
 }
 
 - (TLBackupServiceErrorCode)checkFileCompatibilityWithBackupPath:(nonnull NSString *)backupPath {
@@ -140,9 +182,17 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
         return;
     }
     
-    self.restoreExecutor = [[TLRestoreExecutor alloc] initWithBackupService:self twinlife:self.twinlife password:password backupFilePath:backupPath supportedSchemaIds:supportedSchemaIds inPlace:inPlace twinlifeContext:twinlifeContext];
-    
-    [self.restoreExecutor startRestore];
+    TLRestoreExecutor *restoreExecutor;
+    @synchronized (self.operationLock) {
+        if ([self isOperationInProgress]) {
+            DDLogWarn(@"%@ A backup, restore or verify is in progress, ignoring restore request", LOG_TAG);
+            return;
+        }
+        
+        restoreExecutor = [[TLRestoreExecutor alloc] initWithBackupService:self twinlife:self.twinlife password:password backupFilePath:backupPath supportedSchemaIds:supportedSchemaIds inPlace:inPlace twinlifeContext:twinlifeContext];
+        self.restoreExecutor = restoreExecutor;
+    }
+    [restoreExecutor startRestore];
 }
 
 - (void)verifyWithPassword:(nonnull NSData *)password backupPath:(nonnull NSString *)backupPath supportedSchemaIds:(nonnull NSArray<NSUUID *> *)supportedSchemaIds {
@@ -153,38 +203,60 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
         return;
     }
 
-    self.verifyExecutor = [[TLVerifyExecutor alloc] initWithBackupService:self twinlife:self.twinlife password:password backupFilePath:backupPath supportedSchemaIds:supportedSchemaIds];
+    TLVerifyExecutor *verifyExecutor;
+    @synchronized (self.operationLock) {
+        if ([self isOperationInProgress]) {
+            DDLogWarn(@"%@ A backup, restore or verify is in progress, ignoring verify request", LOG_TAG);
+            return;
+        }
         
-    [self.verifyExecutor startVerify];
+        verifyExecutor = [[TLVerifyExecutor alloc] initWithBackupService:self twinlife:self.twinlife password:password backupFilePath:backupPath supportedSchemaIds:supportedSchemaIds];
+        self.verifyExecutor = verifyExecutor;
+    }
+    
+    [verifyExecutor startVerify];
+}
+
+/// Check whether a backup, a restore or a verify is running.  Must be called with operationLock held.
+- (BOOL)isOperationInProgress {
+    
+    // A verify which failed is terminated but it is not cleared by onTerminateVerifyWithReport.
+    TLVerifyExecutor *verifyExecutor = self.verifyExecutor;
+    
+    return self.backupExecutor != nil || [self isRestoreInProgress]
+        || (verifyExecutor != nil && verifyExecutor.restoreState != TLRestoreStateTerminated);
 }
 
 - (void)commitRestore {
     DDLogVerbose(@"%@ commitRestore", LOG_TAG);
 
-    if (!self.restoreExecutor) {
+    TLRestoreExecutor *restoreExecutor = self.restoreExecutor;
+    if (!restoreExecutor) {
         DDLogError(@"%@ No current restore, can't commit", LOG_TAG);
         return;
     }
     
-    
-    [self.restoreExecutor commit];
+    [restoreExecutor commit];
 }
 
 - (void)cancelRestore {
     DDLogVerbose(@"%@ cancelRestore", LOG_TAG);
 
-    if (!self.restoreExecutor) {
+    TLRestoreExecutor *restoreExecutor = self.restoreExecutor;
+    if (!restoreExecutor) {
         DDLogError(@"%@ No current restore, can't rollback", LOG_TAG);
         return;
     }
     
-    [self.restoreExecutor cancelWithTerminateReason:TLBackupServiceTerminateReasonCancel];
+    [restoreExecutor requestCancel];
 }
 
 - (BOOL)isRestoreInProgress {
     DDLogVerbose(@"%@ isRestoreInProgress", LOG_TAG);
     
-    return self.restoreExecutor != nil && self.restoreExecutor.restoreState != TLRestoreStateTerminated;
+    TLRestoreExecutor *restoreExecutor = self.restoreExecutor;
+    
+    return restoreExecutor != nil && restoreExecutor.restoreState != TLRestoreStateTerminated;
 }
 
 - (void)getAllBackups {
@@ -249,6 +321,9 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
 }
 
 - (void)onBackupErrorWithBackupErrorCode:(TLBackupServiceErrorCode)backupErrorCode baseErrorCode:(TLBaseServiceErrorCode)baseErrorCode {
+    // A backup error is always final: the backup executor is terminated.
+    self.backupExecutor = nil;
+    
     for (id delegate in self.delegates) {
         if ([delegate respondsToSelector:@selector(onBackupErrorWithBackupErrorCode:baseErrorCode:)]) {
             id<TLBackupServiceDelegate> lDelegate = delegate;
@@ -260,7 +335,7 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
 }
 
 - (void)onTerminateBackupWithBackupId:(nonnull NSUUID *)backupId backupFilePath:(nullable NSString *)backupFilePath stats:(nonnull NSDictionary<NSUUID *, NSNumber *> *)stats {
-    self.restoreExecutor = nil;
+    self.backupExecutor = nil;
     
     for (id delegate in self.delegates) {
         if ([delegate respondsToSelector:@selector(onTerminateBackupWithBackupId:backupFilePath:stats:done:)]) {
@@ -308,6 +383,8 @@ static const uint8_t FILE_SIGNATURE[] = {0x53, 0x46, 0x42, 0x4b};
 }
 
 - (void)onTerminateVerifyWithReport:(nonnull TLVerifyReport *)report {
+    self.verifyExecutor = nil;
+    
     for (id delegate in self.delegates) {
         if ([delegate respondsToSelector:@selector(onTerminateVerifyWithReport:)]) {
             id<TLBackupServiceDelegate> lDelegate = delegate;

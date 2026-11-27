@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2024 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -40,7 +40,6 @@
 #import "TLOnPushGeolocationIQ.h"
 #import "TLPushObjectIQ.h"
 #import "TLOnPushObjectIQ.h"
-#import "TLPushTwincodeIQ.h"
 #import "TLOnPushTwincodeIQ.h"
 #import "TLPushFileIQ.h"
 #import "TLOnPushFileIQ.h"

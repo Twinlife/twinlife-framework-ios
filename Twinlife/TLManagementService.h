@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2014-2025 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -9,6 +9,7 @@
  *   Stephane Carrez (Stephane.Carrez@twin.life)
  */
 
+#import <WebRTC/RTCMacros.h>
 #import "TLBaseService.h"
 
 #define TL_MANAGEMENT_SERVICE_PUSH_NOTIFICATION_APNS_VARIANT  @"APNS"
@@ -20,8 +21,11 @@
 #define TL_MANAGEMENT_SERVICE_PUSH_NOTIFICATION_APNS_WAIT  @"wait"
 #define TL_MANAGEMENT_SERVICE_PUSH_NOTIFICATION_VOIP_DISABLED @"disabled"
 
+@class TLAttributeNameValue;
+@class RTC_OBJC_TYPE(RTCHostname);
+
 //
-// Inteface: TLManagementServiceConfiguration
+// Interface: TLManagementServiceConfiguration
 //
 
 @interface TLManagementServiceConfiguration : TLBaseServiceConfiguration
@@ -37,6 +41,28 @@
 @protocol TLManagementServiceDelegate <TLBaseServiceDelegate>
 
 - (void)onValidateConfigurationWithRequestId:(int64_t)requestId;
+
+@end
+
+//
+// Interface: TLConfiguration
+//
+
+@interface TLConfiguration : NSObject
+
+@property int maxSentFrameSize;
+@property int maxSentFrameRate;
+@property int maxReceivedFrameSize;
+@property int maxReceivedFrameRate;
+@property (nonnull) NSArray<TLTurnServer *> *turnServers;
+@property (nonnull) NSArray<RTC_OBJC_TYPE(RTCHostname) *> *hostnames;
+@property (nonnull) NSArray<TLAttributeNameValue *> *attributes;
+@property (nullable) NSString *features;
+@property (nullable) NSUUID *environmentId;
+
+- (nonnull instancetype)init;
+
+- (BOOL)isUpdatedConfiguration:(nonnull TLConfiguration *)configuration;
 
 @end
 
@@ -66,5 +92,8 @@
 
 /// Build a log report to add in the feedback message.
 - (nonnull NSString *)buildLogReport;
+
+/// Get the configuration provided by the server.
+- (nonnull TLConfiguration *)configuration;
 
 @end

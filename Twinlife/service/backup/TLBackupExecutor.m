@@ -9,6 +9,7 @@
 
 #import "TLBackupExecutor.h"
 #import "TLBackupHandler.h"
+#import "TLBackupSnapshot.h"
 #import "TLAccountSecuredConfigurationHandler.h"
 #import "TLBackupHeaderHandler.h"
 #import "TLTwincodeOutboundHandler.h"
@@ -34,6 +35,8 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
 
+#define BACKUP_FILE_PREFIX @"backup-"
+
 @interface TLBackupExecutor ()
 
 @property (nonatomic, nonnull, readonly) NSArray<TLBackupHandler *> *unencryptedHandlers;
@@ -42,6 +45,7 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
 @property (nonatomic, nonnull, readonly) TLTwinlife *twinlife;
 
 @property (nonatomic, nonnull, readonly) NSData *password;
+@property (nonatomic, nonnull, readonly) NSArray<NSUUID *> *supportedSchemaIds;
 @property (nonatomic, readonly) int64_t date;
 @property (nonatomic, nonnull, readonly) NSUUID *backupId;
 @property (nonatomic, nonnull, readonly) NSData *salt;
@@ -51,6 +55,8 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
 @property (nonatomic, nonnull, readonly) dispatch_queue_t backupQueue;
 
 - (void) internalStartBackup;
+
+- (void)writeBackupWithSnapshot:(nonnull TLBackupSnapshot *)snapshot derivedServerKey:(nonnull NSData *)derivedServerKey;
 
 @end
 
@@ -65,6 +71,7 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
         _backupService = backupService;
         _twinlife = twinlife;
         _password = password;
+        _supportedSchemaIds = supportedSchemaIds;
         _date = [NSDate date].timeIntervalSince1970 * 1000;
         _backupId = [NSUUID UUID];
         _salt = [NSData secureRandomWithLength:SALT_LENGTH];
@@ -75,7 +82,9 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
         NSString *uuidString = [_backupId UUIDString];
         NSString *shortUUID = uuidString.length >= 8 ? [uuidString substringToIndex:8] : uuidString;
         
-        NSString *fileName = [NSString stringWithFormat:@"backup-%@-%@.%@", shortUUID, [dateFormatter stringFromDate:[NSDate date]], [TLTwinlife BACKUP_EXTENSION]];
+        [TLBackupExecutor deleteBackupFiles];
+        
+        NSString *fileName = [NSString stringWithFormat:@"%@%@-%@.%@", BACKUP_FILE_PREFIX, shortUUID, [dateFormatter stringFromDate:[NSDate date]], [TLTwinlife BACKUP_EXTENSION]];
         _backupFile = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:fileName]];
         
         BOOL result = [NSFileManager.defaultManager createFileAtPath:_backupFile.path contents:nil attributes:nil];
@@ -106,6 +115,31 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
     return self;
 }
 
++ (void)deleteBackupFiles {
+    DDLogVerbose(@"%@ deleteBackupFiles", LOG_TAG);
+    
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSString *directory = NSTemporaryDirectory();
+    NSArray<NSString *> *files = [fileManager contentsOfDirectoryAtPath:directory error:nil];
+    if (!files) {
+        return;
+    }
+    
+    NSString *suffix = [@"." stringByAppendingString:[TLTwinlife BACKUP_EXTENSION]];
+    for (NSString *name in files) {
+        if (![name hasPrefix:BACKUP_FILE_PREFIX] || ![name hasSuffix:suffix]) {
+            continue;
+        }
+        
+        NSString *path = [directory stringByAppendingPathComponent:name];
+        BOOL isDirectory = NO;
+        NSError *error = nil;
+        if ([fileManager fileExistsAtPath:path isDirectory:&isDirectory] && !isDirectory && ![fileManager removeItemAtPath:path error:&error]) {
+            DDLogWarn(@"%@ Cannot remove backup file %@: %@", LOG_TAG, path, error);
+        }
+    }
+}
+
 - (void)startBackup {
     DDLogVerbose(@"%@ startBackup", LOG_TAG);
 
@@ -116,6 +150,22 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
 
 - (void)internalStartBackup {
     DDLogVerbose(@"%@ internalStartBackup", LOG_TAG);
+    
+    // Check we have at least one object/twincode pair to backup.
+    // No point creating an empty backup, and TLRestoreExecutor will reject it.
+    // Check before the key is generated because this registers the backup on the server.
+    BOOL hasTwincodeObject = NO;
+    for (id<TLRepositoryObject> object in [self.twinlife.repositoryService getLocalObjectsWithSupportedSchemaIds:self.supportedSchemaIds]) {
+        if (object.twincodeOutbound) {
+            hasTwincodeObject = YES;
+            break;
+        }
+    }
+    if (!hasTwincodeObject) {
+        DDLogError(@"%@ No object with a twincode: nothing to backup", LOG_TAG);
+        [self.backupService onBackupErrorWithBackupErrorCode:TLBackupServiceErrorCodeEmptyDatabase baseErrorCode:TLBaseServiceErrorCodeBadRequest];
+        return;
+    }
     
     self.backupState = TLBackupStateGenerateKey;
     
@@ -135,7 +185,23 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
     self.backupState = TLBackupStateCreateFile;
     
     [self.backupService onBackupStateChangeWithBackupId:self.backupId state:self.backupState];
-    
+
+    TLBackupSnapshot *snapshot = [TLBackupSnapshot createWithTwinlife:self.twinlife];
+    if (!snapshot) {
+        [self.backupService onBackupErrorWithBackupErrorCode:TLBackupServiceErrorCodeNoSpaceLeft baseErrorCode:TLBaseServiceErrorCodeNoStorageSpace];
+        return;
+    }
+
+    @try {
+        [self writeBackupWithSnapshot:snapshot derivedServerKey:derivedServerKey];
+    } @finally {
+        [snapshot close];
+    }
+}
+
+- (void)writeBackupWithSnapshot:(nonnull TLBackupSnapshot *)snapshot derivedServerKey:(nonnull NSData *)derivedServerKey {
+    DDLogVerbose(@"%@ writeBackupWithSnapshot: %@", LOG_TAG, snapshot);
+
     NSMutableData *data = [[NSMutableData alloc] initWithCapacity:SERIALIZER_BUFFER_DEFAULT_SIZE];
     TLBinaryEncoder *encoder = [[TLBinaryEncoder alloc] initWithData:data];
     
@@ -143,7 +209,7 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
     
     for (TLBackupHandler *handler in self.unencryptedHandlers) {
         @try {
-            [handler backupWithBinaryEncoder:encoder];
+            [handler backupWithBinaryEncoder:encoder snapshot:snapshot];
         } @catch (NSException *exception) {
             DDLogError(@"%@ Couldn't encode plaintext backup data: %@", LOG_TAG, exception.userInfo);
             [self.backupService onBackupErrorWithBackupErrorCode:TLBackupServiceErrorCodeIOError baseErrorCode:TLBaseServiceErrorCodeLibraryError];
@@ -175,7 +241,7 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
     
     for (TLBackupHandler *handler in self.encryptedHandlers) {
         @try {
-            [handler backupWithBinaryEncoder:encoder];
+            [handler backupWithBinaryEncoder:encoder snapshot:snapshot];
         } @catch (NSException *exception) {
             DDLogError(@"%@ Couldn't encode encrypted backup data (handler=%@): %@", LOG_TAG, handler, exception.userInfo);
             [self.backupService onBackupErrorWithBackupErrorCode:TLBackupServiceErrorCodeIOError baseErrorCode:TLBaseServiceErrorCodeLibraryError];
@@ -192,6 +258,13 @@ static const int SERIALIZER_BUFFER_DEFAULT_SIZE = 1024;
     [cryptoData flushBuffer];
 
     [fileHandle closeFile];
+
+    // A database error was reported while reading the snapshot: the backup is not complete.
+    if ([snapshot hasError]) {
+        [self.backupService onBackupErrorWithBackupErrorCode:TLBackupServiceErrorCodeIOError baseErrorCode:TLBaseServiceErrorCodeDatabaseError];
+        return;
+    }
+
     DDLogVerbose(@"%@ backup done, file: %@", LOG_TAG, self.backupFile.path);
     
     [self.backupService onTerminateBackupWithBackupId:self.backupId backupFilePath:self.backupFile.path stats:stats];

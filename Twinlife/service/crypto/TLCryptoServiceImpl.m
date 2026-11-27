@@ -38,7 +38,6 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define ENCRYPT_VERSION_ECDSA           1
 #define ENCRYPT_VERSION_X25519          2
 #define SERIALIZER_BUFFER_DEFAULT_SIZE 1024
-#define MAX_ATTRIBUTES                 64
 #define ECDSA_PUBKEY_LENGTH            124
 
 static NSArray<NSString *> *PREDEFINED_LIST;
@@ -416,7 +415,7 @@ static NSArray<NSString *> *PREDEFINED_LIST;
 
 - (BOOL)isEmpty {
     
-    return (self.publicSigningKey != nil && self.publicSigningKey.length == 0) || (self.publicBase64Key.length == 0);
+    return !(self.publicSigningKey != nil && self.publicSigningKey.length > 0) && (self.publicBase64Key.length == 0);
 }
 
 @end
@@ -479,7 +478,7 @@ static NSArray<NSString *> *PREDEFINED_LIST;
     
     self = [super initWithTwinlife:twinlife];
     
-    _serviceProvider = [[TLCryptoServiceProvider alloc] initWithService:self database:twinlife.databaseService];
+    _serviceProvider = [[TLCryptoServiceProvider alloc] initWithObserver:self database:twinlife.databaseService];
     _serializerFactory = twinlife.serializerFactory;
 
     return self;
@@ -698,7 +697,7 @@ static NSArray<NSString *> *PREDEFINED_LIST;
         NSData *sha = [decoder readOptionalData];
         NSData *encryptionPubKey = [decoder readOptionalData];
         int attributeCount = [decoder readInt];
-        if (attributeCount < 0 || attributeCount > MAX_ATTRIBUTES) {
+        if (attributeCount < 0 || attributeCount > TL_TWINCODE_MAX_ATTRIBUTE_COUNT) {
             return [TLVerifyResult errorWithErrorCode:TLBaseServiceErrorCodeBadSignature];
         }
         
@@ -848,6 +847,27 @@ static NSArray<NSString *> *PREDEFINED_LIST;
     return [self signContentWithKeyInfo:keyInfo keyId:twincodeOutbound.uuid content:content isBase64:NO];
 }
 
+- (nullable NSData *)signRawWithTwincode:(nonnull TLTwincodeOutbound *)twincodeOutbound content:(nonnull NSData *)content {
+    DDLogVerbose(@"%@: signRawWithTwincode: %@ content: %@", LOG_TAG, twincodeOutbound, content);
+
+    if (!self.serviceOn) {
+        return nil;
+    }
+
+    TLKeyInfo *keyInfo = [self.serviceProvider loadKeyWithTwincode:twincodeOutbound];
+    if (!keyInfo || !keyInfo.signingKey) {
+        return nil;
+    }
+
+    // Only Ed25519 keys produce a signature that standard verifiers can check.
+    if (keyInfo.signKind != TLCryptoKindED25519) {
+        return nil;
+    }
+
+    // Pure Ed25519 over the content: no envelope, no pre-hash.
+    return [keyInfo.signingKey signWithData:content isBase64:NO];
+}
+
 - (nullable NSData *)signContentWithKeyInfo:(nonnull TLKeyInfo *)keyInfo keyId:(nonnull NSUUID *)keyId content:(nonnull NSData *)content isBase64:(BOOL)isBase64 {
     DDLogVerbose(@"%@: signContentWithKeyInfo: %@ keyId: %@ content: %@", LOG_TAG, keyInfo, keyId, content);
 
@@ -905,6 +925,28 @@ static NSArray<NSString *> *PREDEFINED_LIST;
     TLKeyInfo *keyInfo = [[TLKeyInfo alloc] initWithModificationDate:0 flags:TLCryptoKindED25519 signingKey:[publicKey publicKey] encryptionKey:nil nonceSequence:0 keyIndex:0 secret:nil];
 
     return [self verifyContentWithKeyInfo:keyInfo keyId:keyId content:content signature:signature isBase64:NO];
+}
+
+- (TLBaseServiceErrorCode)verifyRawWithPublicKey:(nonnull TLPublicKeyData *)publicKey content:(nonnull NSData *)content signature:(nonnull NSData *)signature {
+    DDLogVerbose(@"%@: verifyRawWithPublicKey: %@ content: %@ signature: %@", LOG_TAG, publicKey, content, signature);
+
+    if (!self.serviceOn) {
+        return TLBaseServiceErrorCodeServiceUnavailable;
+    }
+
+    NSData *publicKeyData = [publicKey publicKey];
+    if (!publicKeyData) {
+        return TLBaseServiceErrorCodeInvalidPublicKey;
+    }
+
+    TLKeyInfo *keyInfo = [[TLKeyInfo alloc] initWithModificationDate:0 flags:TLCryptoKindED25519 signingKey:publicKeyData encryptionKey:nil nonceSequence:0 keyIndex:0 secret:nil];
+    if (!keyInfo.signingKey || keyInfo.signKind != TLCryptoKindED25519) {
+        return TLBaseServiceErrorCodeInvalidPublicKey;
+    }
+
+    // Pure Ed25519 over the content: no envelope, no pre-hash.
+    int result = [keyInfo.signingKey verifyWithData:content signature:signature isBase64:NO];
+    return result == 1 ? TLBaseServiceErrorCodeSuccess : TLBaseServiceErrorCodeBadSignature;
 }
 
 - (TLBaseServiceErrorCode)verifyContentWithKeyInfo:(nonnull TLKeyInfo *)keyInfo keyId:(nonnull NSUUID *)keyId content:(nonnull NSData *)content signature:(nonnull NSData *)signature isBase64:(BOOL)isBase64 {

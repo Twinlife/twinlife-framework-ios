@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2013-2025 twinlife SA.
+ *  Copyright (c) 2013-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -63,6 +63,30 @@
 
 @end
 
+//
+// Interface: TLManagementValidatePendingRequest ()
+//
+
+/// Validate configuration request: remembered so that it can be sent again when the response is lost.
+@interface TLManagementValidatePendingRequest : TLManagementPendingRequest
+
+@end
+
+//
+// Interface: TLManagementPushTokenPendingRequest ()
+//
+
+/// Push token request: the token is marked as known by the server only when it is still the current one.
+@interface TLManagementPushTokenPendingRequest : TLManagementPendingRequest
+
+@property (readonly, nonnull) NSString *variant;
+@property (readonly, nonnull) NSString *token;
+@property (readonly, nullable) NSString *remoteToken;
+
+- (nonnull instancetype)initWithVariant:(nonnull NSString *)variant token:(nonnull NSString *)token remoteToken:(nullable NSString *)remoteToken;
+
+@end
+
 typedef void (^TLFeedbackConsumer) (TLBaseServiceErrorCode status);
 
 //
@@ -82,14 +106,13 @@ typedef void (^TLFeedbackConsumer) (TLBaseServiceErrorCode status);
 //
 
 @class TLJobId;
-@class TLBaseServiceImplConfiguration;
 @class TLSerializerFactory;
 @class TLBinaryPacketIQ;
 @class TLAssertPoint;
 
 @interface TLManagementService ()
 
-@property (nullable) TLBaseServiceImplConfiguration* configuration;
+@property (nullable) TLConfiguration* configuration;
 
 - (void)configure:(nonnull TLBaseServiceConfiguration *)baseServiceConfiguration applicationId:(nonnull NSUUID *)applicationId;
 

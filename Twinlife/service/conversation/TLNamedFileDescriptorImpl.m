@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2018-2025 twinlife SA.
+ *  Copyright (c) 2018-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -314,7 +314,7 @@ static TLSerializer *NAMED_FILE_DESCRIPTOR_SERIALIZER_1 = nil;
     
     NSArray<NSString *> *args = [TLDescriptor extractWithContent:content];
     int64_t end = [TLDescriptor extractLongWithArgs:args position:1 defaultValue:0];
-    NSString *extension = [TLDescriptor extractStringWithArgs:args position:2 defaultValue:nil];
+    NSString *extension = [TLFileDescriptor checkExtension:[TLDescriptor extractStringWithArgs:args position:2 defaultValue:nil]];
     
     self = [super initWithDescriptorId:descriptorId conversationId:conversationId sendTo:sendTo replyTo:replyTo creationDate:creationDate sendDate:sendDate receiveDate:receiveDate readDate:readDate updateDate:updateDate peerDeleteDate:peerDeleteDate deleteDate:deleteDate expireTimeout:expireTimeout flags:flags length:length end:end extension:extension];
     if (self) {
@@ -338,7 +338,11 @@ static TLSerializer *NAMED_FILE_DESCRIPTOR_SERIALIZER_1 = nil;
 - (nullable NSString *)serialize {
     DDLogVerbose(@"%@ serialize", LOG_TAG);
 
-    return [NSString stringWithFormat:@"%@\n%@", self.name, [super serialize]];
+    NSMutableString *result = [[NSMutableString alloc] initWithCapacity:256];
+    [TLDescriptor appendString:result value:self.name];
+    [result appendString:DESCRIPTOR_FIELD_SEPARATOR];
+    [result appendString:[super serialize]];
+    return result;
 }
 
 - (TLPermissionType)permission {

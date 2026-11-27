@@ -129,6 +129,9 @@
 @class TLBackupServiceConfiguration;
 @class TLSecureRosterServiceConfiguration;
 @class TLProxyDescriptor;
+@class TLTwinlifeModule;
+
+typedef void (^TLBinaryPacketListener) (TLBinaryPacketIQ * _Nonnull iq);
 
 @interface TLTwinlifeConfiguration:NSObject
 
@@ -143,6 +146,7 @@
 @property (readonly, nonnull) NSArray<TLProxyDescriptor *> *proxies;
 @property (readonly, nonnull) NSArray<NSString *> *tokens;
 @property (readonly, nonnull) NSString *apiKey;
+@property (readonly, nullable) NSArray<TLTwinlifeModule *> *modules;
 
 @property (nonnull) TLAccountServiceConfiguration *accountServiceConfiguration;
 @property (nonnull) TLConnectivityServiceConfiguration *connectivityServiceConfiguration;
@@ -161,7 +165,7 @@
 @property (nonnull) TLBackupServiceConfiguration *backupServiceConfiguration;
 @property (nonnull) TLSecureRosterServiceConfiguration *secureRosterServiceConfiguration;
 
-- (nonnull instancetype)initWithName:(nonnull NSString *)applicationName applicationVersion:(nonnull NSString *)applicationVersion serializers:(nonnull NSArray<TLSerializer *> *)serializers enableSetup:(BOOL)enableSetup enableCaches:(BOOL)enableCaches factories:(nonnull NSArray<id<TLRepositoryObjectFactory>> *)factories;
+- (nonnull instancetype)initWithName:(nonnull NSString *)applicationName applicationVersion:(nonnull NSString *)applicationVersion serializers:(nonnull NSArray<TLSerializer *> *)serializers enableSetup:(BOOL)enableSetup enableCaches:(BOOL)enableCaches factories:(nonnull NSArray<id<TLRepositoryObjectFactory>> *)factories modules:(nullable NSArray<TLTwinlifeModule *> *)modules;
 
 @end
 
@@ -188,6 +192,7 @@
 @class TLSecureRosterService;
 @class TLAssertPoint;
 @class TLTwinlifeContext;
+@class TLBinaryPacketIQSerializer;
 
 @interface TLTwinlife : NSObject
 
@@ -273,5 +278,11 @@
 + (int64_t)timestamp;
 
 + (void)perfReportWithTitle:(nonnull NSString *)title startTime:(int64_t)startTime;
+
+// Operations specific to Twinlife module
+
++ (int64_t)newRequestId;
+
+- (void)addPacketListener:(nonnull TLBinaryPacketIQSerializer *)serializer listener:(nonnull TLBinaryPacketListener)listener;
 
 @end

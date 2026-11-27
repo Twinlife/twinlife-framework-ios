@@ -75,8 +75,8 @@
     
     TLBinaryPacketIQ *iq = (TLBinaryPacketIQ *)[super deserializeWithSerializerFactory:serializerFactory decoder:decoder];
 
-    int maxMemberCount = [decoder readInt];
-    int keyCount = [decoder readInt];
+    int maxMemberCount = [decoder readLength:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
+    int keyCount = [decoder readLength:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
     NSMutableArray<TLSignedRosterGroup *> *keys = [NSMutableArray arrayWithCapacity:keyCount];
     while (keyCount > 0) {
         keyCount--;
@@ -85,7 +85,7 @@
         NSData *publicKey = [decoder readData];
         NSData *signature = [decoder readData];
 
-        int memberCount = [decoder readInt];
+        int memberCount = [decoder readLength:TL_SECURE_ROSTER_MAX_MEMBER_COUNT];
         NSMutableArray<TLRosterMember *> *members = [NSMutableArray arrayWithCapacity:memberCount];
         while (memberCount > 0) {
             memberCount--;
@@ -137,7 +137,7 @@
 
     [super appendTo:string];
 
-    [string appendFormat:@" keysCount=%lu", (unsigned long)self.keys.count];
+    [string appendFormat:@" maxMemberCount=%d keysCount=%lu", self.maxMemberCount, (unsigned long)self.keys.count];
 }
 
 - (NSString *)description {

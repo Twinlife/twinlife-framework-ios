@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2025 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -24,6 +24,9 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 #undef LOG_TAG
 #define LOG_TAG @"TLBinaryDecoder"
+
+// Number of bytes with the continuation bit at the beginning of a UUID serialized with the non compact encoder.
+#define LEGACY_UUID_MARKER_LENGTH 9
 
 @implementation TLBinaryDecoder
 
@@ -104,6 +107,16 @@ static const int ddLogLevel = DDLogLevelWarning;
     @throw [NSException exceptionWithName:@"TLDecoderException" reason:nil userInfo:nil];
 }
 
+- (int32_t)readLength:(int32_t)max {
+    DDLogVerbose(@"%@ readLength: %d", LOG_TAG, max);
+
+    int32_t length = [self readInt];
+    if (length < 0 || length > max) {
+        @throw [NSException exceptionWithName:@"TLDecoderException" reason:@"Invalid data size" userInfo:nil];
+    }
+    return length;
+}
+
 - (int64_t)readLong {
     DDLogVerbose(@"%@ readLong", LOG_TAG);
     
@@ -128,7 +141,29 @@ static const int ddLogLevel = DDLogLevelWarning;
 
 - (nonnull NSUUID *)readUUID {
     DDLogVerbose(@"%@ readUUID", LOG_TAG);
-    
+
+    return [self readLegacyUUID];
+}
+
+- (BOOL)isLegacyUUID {
+    DDLogVerbose(@"%@ isLegacyUUID", LOG_TAG);
+
+    if (self.read + LEGACY_UUID_MARKER_LENGTH >= self.length) {
+        return NO;
+    }
+
+    const uint8_t *bytes = (const uint8_t *)self.data.bytes + self.read;
+    for (int i = 0; i < LEGACY_UUID_MARKER_LENGTH; i++) {
+        if ((bytes[i] & 0x80) == 0) {
+            return NO;
+        }
+    }
+    return bytes[LEGACY_UUID_MARKER_LENGTH] == 0x01;
+}
+
+- (nonnull NSUUID *)readLegacyUUID {
+    DDLogVerbose(@"%@ readLegacyUUID", LOG_TAG);
+
     int64_t leastSignificantBits = [self readLong];
     int64_t mostSignificantBits = [self readLong];
     uuid_t bytes;
@@ -210,7 +245,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (nonnull NSString *)readString {
     DDLogVerbose(@"%@ readString", LOG_TAG);
     
-    int length = [self readInt];
+    int length = [self readLength:TL_MAX_STRING_LENGTH];
     NSUInteger read = self.read + length;
     if (read > self.length) {
         @throw [NSException exceptionWithName:@"TLDecoderException" reason:nil userInfo:nil];
@@ -234,7 +269,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (nonnull NSData *)readData {
     DDLogVerbose(@"%@ readData", LOG_TAG);
     
-    int length = [self readInt];
+    int length = [self readLength:TL_MAX_DATA_LENGTH];
     NSUInteger read = self.read + length;
     if (read > self.length) {
         @throw [NSException exceptionWithName:@"TLDecoderException" reason:nil userInfo:nil];
@@ -264,11 +299,17 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (nullable NSMutableArray<TLAttributeNameValue *> *)readAttributes {
     DDLogVerbose(@"%@ TLAttributeNameValue", LOG_TAG);
 
-    int count = [self readInt];
+    return [self readAttributesWithLevel:0];
+}
+
+- (nullable NSMutableArray<TLAttributeNameValue *> *)readAttributesWithLevel:(int)level {
+    DDLogVerbose(@"%@ TLAttributeNameValueWithLevel: %d", LOG_TAG, level);
+
+    int count = [self readLength:TL_MAX_ATTRIBUTE_COUNT];
     if (count == 0) {
         return nil;
     }
-    
+
     NSMutableArray<TLAttributeNameValue *> *result = [[NSMutableArray alloc] initWithCapacity:count];
     while (count > 0) {
         NSString *name = [self readString];
@@ -295,7 +336,10 @@ static const int ddLogLevel = DDLogLevelWarning;
                 break;
 
             case 5:
-                attribute = [[TLAttributeNameListValue alloc] initWithName:name listValue:[self readAttributes]];
+                if (level >= 10) {
+                    @throw [NSException exceptionWithName:@"TLDecoderException" reason:nil userInfo:nil];
+                }
+                attribute = [[TLAttributeNameListValue alloc] initWithName:name listValue:[self readAttributesWithLevel:level + 1]];
                 break;
 
             default:

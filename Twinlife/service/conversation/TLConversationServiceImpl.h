@@ -6,12 +6,15 @@
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 #import "TLConversationService.h"
 #import "TLPeerConnectionService.h"
 #import "TLBaseServiceImpl.h"
+#import "TLConversationServiceProvider.h"
 #import "TLAssertion.h"
+#import "TLConversationProcessor.h"
 
 #ifdef TWINME
     #define CONVERSATION_MAX_GROUP_MEMBERS 12
@@ -22,11 +25,6 @@
 #define INVOKE_TWINCODE_ACTION_CONVERSATION_REFRESH_SECRET    @"twinlife::conversation::refresh-secret"
 #define INVOKE_TWINCODE_ACTION_CONVERSATION_ON_REFRESH_SECRET @"twinlife::conversation::on-refresh-secret"
 #define INVOKE_TWINCODE_ACTION_CONVERSATION_VALIDATE_SECRET   @"twinlife::conversation::validate-secret"
-
-@class TLConversationImpl;
-@class TLConversationConnection;
-
-typedef void (^TLPeerConnectionBinaryPacketListener) (TLConversationConnection * _Nonnull, TLBinaryPacketIQ * _Nonnull iq);
 
 //
 // Interface: TLConversationServiceAssertPoint ()
@@ -77,7 +75,7 @@ typedef void (^TLPeerConnectionBinaryPacketListener) (TLConversationConnection *
 @class TLGroupConversationManager;
 @class TLSignatureInfoIQ;
 
-@interface TLConversationService ()<TLPeerConnectionDataChannelDelegate, TLPeerConnectionDelegate>
+@interface TLConversationService ()<TLPeerConnectionDataChannelDelegate, TLPeerConnectionDelegate, TLConversationProcessor, TLConversationServiceProviderObserver>
 
 @property (readonly, nonnull) TLConversationServiceProvider *serviceProvider;
 @property (readonly, nonnull) TLPeerConnectionService *peerConnectionService;
@@ -135,8 +133,6 @@ typedef void (^TLPeerConnectionBinaryPacketListener) (TLConversationConnection *
 - (nullable id <TLConversation>)getConversationWithId:(nonnull TLDatabaseIdentifier *)conversationId;
 
 - (void)closeWithConnection:(nonnull TLConversationConnection *)connection terminateReason:(TLPeerConnectionServiceTerminateReason)terminateReason;
-
-- (void)notifyDeletedConversationWithList:(nonnull NSArray<TLConversationImpl *> *)list;
 
 - (void)addPacketListener:(nonnull TLBinaryPacketIQSerializer *)serializer listener:(nonnull TLPeerConnectionBinaryPacketListener)listener;
 

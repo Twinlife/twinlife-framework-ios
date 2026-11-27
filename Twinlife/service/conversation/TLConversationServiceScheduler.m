@@ -51,6 +51,8 @@ static const NSTimeInterval IDLE_BACKGROUND_FIRST_CHECK_DELAY = 1.0; // First ch
 static const NSTimeInterval IDLE_FOREGROUND_CHECK_DELAY = 5.0; // Then, other check for idle P2P connection each 5s.
 static const NSTimeInterval IDLE_BACKGROUND_CHECK_DELAY = 1.0; // Then, other check for idle P2P connection each 1s.
 static const NSTimeInterval RETRY_IMMEDIATELY_DELAY = 0.5; // Time to wait before retrying a P2P connection.
+static const int64_t RESCHEDULE_DELAY = 100; // ms to wait before running the scheduler when a conversation cannot start.
+static const int64_t SCHEDULE_SPREAD_DELAY = 50; // ms between two outgoing P2P connection creations.
 static const double TIME_INFINITY = 1.0e10; // A very long time in ms.
 static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 
@@ -91,6 +93,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 @property (nullable) TLJobId *scheduleJobId;
 @property (nullable) NSDate *nextIdleCheckTime;
 @property BOOL isReschedulePending;
+@property int currentLimit;
 
 /// Called when the application goes in background.
 - (void)onEnterBackground;
@@ -157,7 +160,8 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     }
 
     if (self.queue.count == 0) {
-        return NSOrderedDescending;
+        // Two empty queues are ordered on their conversation id to keep the comparison consistent.
+        return queue.queue.count == 0 ? [self compareIdentifierWithOperationQueue:queue] : NSOrderedDescending;
     }
     if (queue.queue.count == 0) {
         return NSOrderedAscending;
@@ -166,30 +170,47 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     // Look at the first operation.
     TLConversationServiceOperation *operation1 = self.queue[0];
     TLConversationServiceOperation *operation2 = queue.queue[0];
-    return operation1.timestamp < operation2.timestamp ? NSOrderedAscending : NSOrderedDescending;
+    if (operation1.timestamp != operation2.timestamp) {
+        return operation1.timestamp < operation2.timestamp ? NSOrderedAscending : NSOrderedDescending;
+    }
+    if (self.queue.count != queue.queue.count) {
+        return self.queue.count < queue.queue.count ? NSOrderedAscending : NSOrderedDescending;
+    }
+    return [self compareIdentifierWithOperationQueue:queue];
+}
+
+- (NSComparisonResult)compareIdentifierWithOperationQueue:(nonnull TLConversationOperationQueue *)queue {
+
+    long identifier1 = self.conversationId.identifier;
+    long identifier2 = queue.conversationId.identifier;
+    if (identifier1 == identifier2) {
+        return NSOrderedSame;
+    }
+    return identifier1 < identifier2 ? NSOrderedAscending : NSOrderedDescending;
 }
 
 - (void)removeOperationsWithList:(nonnull NSMutableArray<NSNumber *> *)list {
     DDLogVerbose(@"%@ removeOperationsWithList: %@", LOG_TAG, list);
 
-    long count = self.queue.count;
-    if (count == 0) {
-        
+    if (self.queue.count == 0) {
+
         return;
     }
 
-    for (long i = 0; i < count; i++) {
-        TLConversationServiceOperation *operation = self.queue[i];
-
-        for (NSNumber *op in list) {
-            if (operation.id == op.longLongValue) {
-                [list removeObject:op];
-                [self.queue removeObjectAtIndex:i];
-                i--;
-                count--;
-                break;
+    // Collect the operations to remove: the list and the queue must not be modified while we iterate on them.
+    NSMutableArray<TLConversationServiceOperation *> *toRemove = nil;
+    for (TLConversationServiceOperation *operation in self.queue) {
+        NSUInteger pos = [list indexOfObject:@(operation.id)];
+        if (pos != NSNotFound) {
+            [list removeObjectAtIndex:pos];
+            if (!toRemove) {
+                toRemove = [[NSMutableArray alloc] init];
             }
+            [toRemove addObject:operation];
         }
+    }
+    if (toRemove) {
+        [self.queue removeObjectsInArray:toRemove];
     }
 }
 
@@ -218,6 +239,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         _activeConnections = [[NSMutableArray alloc] initWithCapacity:MAX_ACTIVE_CONVERSATIONS];
         _serviceProvider = serviceProvider;
         _isReschedulePending = NO;
+        _currentLimit = 0;
         _waitingOperations = [[TLQueue alloc] initWithComparator:^NSComparisonResult(id<NSObject> obj1, id<NSObject> obj2) {
             TLConversationOperationQueue *queue1 = (TLConversationOperationQueue *)obj1;
             TLConversationOperationQueue *queue2 = (TLConversationOperationQueue *)obj2;
@@ -253,7 +275,12 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         // (we must use allKeys due to the removeObject being called while we iterate).
         for (TLDatabaseIdentifier *conversationId in [self.conversationId2Operations allKeys]) {
             if (!operations[conversationId]) {
+                TLConversationOperationQueue *lOperations = self.conversationId2Operations[conversationId];
                 [self.conversationId2Operations removeObjectForKey:conversationId];
+                if (lOperations) {
+                    [self.activeOperations removeObject:lOperations];
+                    [self.waitingOperations removeObject:lOperations];
+                }
             }
         }
 
@@ -266,7 +293,9 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             if (created) {
                 lOperations = [[TLConversationOperationQueue alloc] initWithConversationId:conversationId];
             } else {
-                // Clear everything.
+                // The waiting list is sorted on the queue content: take the queue out before modifying it
+                // (it is put back by prepareOperationsWithList: unless it is active).
+                [self.waitingOperations removeObject:lOperations];
                 [lOperations removeAllObjects];
             }
 
@@ -294,6 +323,11 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
                     toUpdateList = [[NSMutableArray alloc] init];
                 }
                 [toUpdateList addObject:lOperations];
+
+            } else if (!created) {
+                // All the operations of the conversation have expired: forget the queue.
+                [self.conversationId2Operations removeObjectForKey:conversationId];
+                [self.activeOperations removeObject:lOperations];
             }
         }
     }
@@ -317,56 +351,34 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     }
 }
 
-- (void)expireOperationWithOperation:(TLConversationServiceOperation *)operation {
-    DDLogVerbose(@"%@ expireOperationWithOperation: %@", LOG_TAG, operation);
+- (void)expireOperationWithOperation:(nonnull TLConversationServiceOperation *)operation descriptor:(nonnull TLDescriptor *)descriptor {
+    DDLogVerbose(@"%@ expireOperationWithOperation: %@ descriptor: %@", LOG_TAG, operation, descriptor);
 
-    TLDescriptor * descriptor = [self.serviceProvider loadDescriptorWithId:operation.descriptor];
-    TLConversationImpl *conversation = [self.conversationService getConversationWithId:operation.conversationId];
-    if (descriptor && descriptor.sentTimestamp == 0) {
-        // Mark the descriptor to show that the send operation failed.
+    // Mark the descriptor to show that the send operation failed.
+    if (descriptor.sentTimestamp == 0) {
+        id<TLConversation> conversation = [self.conversationService getConversationWithId:operation.conversationId];
+
         descriptor.sentTimestamp = -1;
-        descriptor.receivedTimestamp = -1;
         descriptor.readTimestamp = -1;
+        descriptor.receivedTimestamp = -1;
         [self.serviceProvider updateDescriptorTimestamps:descriptor];
-        [self.serviceProvider setAnnotationWithDescriptor:descriptor peerTwincodeOutbound:conversation.peerTwincodeOutbound type:TLDescriptorAnnotationTypeError value:[TLConversationService fromErrorCode:TLBaseServiceErrorCodeExpired]];
+
+        if (conversation) {
+            [self.serviceProvider setAnnotationWithDescriptor:descriptor peerTwincodeOutbound:[conversation peerTwincodeOutbound] type:TLDescriptorAnnotationTypeError value:[TLConversationService fromErrorCode:TLBaseServiceErrorCodeExpired]];
+        }
     }
 }
 
 - (void)expireWithOperations:(nonnull NSMutableArray<TLConversationServiceOperation *> *)operations {
-    DDLogVerbose(@"%@ expireWithOperations", LOG_TAG);
+    DDLogVerbose(@"%@ expireWithOperations: %@", LOG_TAG, operations);
 
     for (TLConversationServiceOperation *operation in operations) {
-        switch (operation.type) {
-            case TLConversationServiceOperationTypePushObject:
-            case TLConversationServiceOperationTypePushFile:
-            case TLConversationServiceOperationTypePushTwincode:
-            case TLConversationServiceOperationTypePushGeolocation:
-            case TLConversationServiceOperationTypeInviteGroup:
-            case TLConversationServiceOperationTypeWithdrawInviteGroup:
-            case TLConversationServiceOperationTypePushPoll:
-            case TLConversationServiceOperationTypePushContactShare: {
-                
-                [self expireOperationWithOperation:operation];
-                break;
+        int64_t descriptorId = operation.descriptor;
+        if (descriptorId != 0) {
+            TLDescriptor *descriptor = [self.serviceProvider loadDescriptorWithId:descriptorId];
+            if (descriptor && [operation expireWithDescriptor:descriptor]) {
+                [self expireOperationWithOperation:operation descriptor:descriptor];
             }
-
-            case TLConversationServiceOperationTypeJoinGroup:
-            case TLConversationServiceOperationTypeLeaveGroup:
-            case TLConversationServiceOperationTypeUpdateDescriptorTimestamp:
-            case TLConversationServiceOperationTypeUpdateGroupMember:
-            case TLConversationServiceOperationTypeResetConversation:
-            case TLConversationServiceOperationTypePushTransientObject:
-            case TLConversationServiceOperationTypeSynchronizeConversation:
-            case TLConversationServiceOperationTypePushCommand:
-            case TLConversationServiceOperationTypeUpdateAnnotations:
-            case TLConversationServiceOperationTypeInvokeJoinGroup:
-            case TLConversationServiceOperationTypeInvokeLeaveGroup:
-            case TLConversationServiceOperationTypeInvokeAddMember:
-            case TLConversationServiceOperationTypeInvokeRosterRemove:
-            case TLConversationServiceOperationTypeUpdateObject:
-            case TLConversationServiceOperationTypeAnswerContactShare:
-                // No descriptor to update.
-                break;
         }
 
         [self.serviceProvider deleteOperationWithOperationId:operation.id];
@@ -377,18 +389,17 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     DDLogInfo(@"%@ prepareOperationsWithList prepare %lu operation queues", LOG_TAG, (unsigned long)list.count);
     
     int64_t now = [[NSDate date] timeIntervalSince1970] * 1000;
-    
+    NSMutableArray<TLConversationServiceOperation *> *toDelete = nil;
+
     // Find the conversation object and prepare it to start scheduling its operations.
     for (TLConversationOperationQueue *operations in list) {
         id<TLConversation> conversation = operations.conversationImpl;
         if (!conversation) {
             conversation = [self.conversationService getConversationWithId:operations.conversationId];
         }
-        if (conversation && ![conversation isKindOfClass:[TLGroupConversationImpl class]]) {
+        if (conversation && [conversation isKindOfClass:[TLConversationImpl class]]) {
             TLConversationImpl *conversationImpl = (TLConversationImpl *)conversation;
-            
-            operations.conversationImpl = conversationImpl;
-            
+
             // Compute a deadline to execute the operations based on:
             // - the last retry time,
             // - the last delay position that was configured and saved in the database
@@ -398,29 +409,42 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             } else {
                 deadline = now;
             }
-            operations.deadline = [[NSDate alloc] initWithTimeIntervalSince1970:deadline / 1000.0];
-            DDLogInfo(@"%@ deadline for %@: %@", LOG_TAG, conversationImpl.databaseId, operations.deadline);
+            NSDate *deadlineDate = [[NSDate alloc] initWithTimeIntervalSince1970:deadline / 1000.0];
+            DDLogInfo(@"%@ deadline for %@: %@", LOG_TAG, conversationImpl.databaseId, deadlineDate);
+
+            @synchronized(self) {
+                // The waiting list is sorted on the deadline: take the queue out before changing it.
+                [self.waitingOperations removeObject:operations];
+                operations.conversationImpl = conversationImpl;
+                operations.deadline = deadlineDate;
+
+                // Put the operation queue in the waiting list unless it is active (a P2P connection is running).
+                if (![self.activeOperations containsObject:operations]) {
+                    [self.waitingOperations addObject:operations allowDuplicate:NO];
+                }
+            }
             // Reset the retry delay to make sure we are trying to connect again.
             //[conversationImpl resetDelay];
-            
+
         } else {
-            for (TLConversationServiceOperation *operation in operations.queue) {
-                [self.serviceProvider deleteOperationWithOperationId:operation.id];
+            // The conversation does not exist: forget the queue and collect its operations while holding the lock.
+            @synchronized(self) {
+                [self.conversationId2Operations removeObjectForKey:operations.conversationId];
+                [self.activeOperations removeObject:operations];
+                [self.waitingOperations removeObject:operations];
+                if (operations.count > 0) {
+                    if (!toDelete) {
+                        toDelete = [[NSMutableArray alloc] init];
+                    }
+                    [toDelete addObjectsFromArray:operations.queue];
+                }
             }
         }
     }
 
-    @synchronized(self) {
-        // Step 1: clear the waiting queue because we are adding/removing entries (=> change order).
-        [self.waitingOperations removeAllObjects];
-
-        // Find the conversation object and prepare it to start scheduling its operations.
-        for (TLConversationOperationQueue *operations in list) {
-            if (operations.conversationImpl) {
-                [self.waitingOperations addObject:operations allowDuplicate:NO];
-            } else {
-                [self.conversationId2Operations removeObjectForKey:operations.conversationId];
-            }
+    if (toDelete) {
+        for (TLConversationServiceOperation *operation in toDelete) {
+            [self.serviceProvider deleteOperationWithOperationId:operation.id];
         }
     }
 }
@@ -432,17 +456,25 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     // could be executed immediately when that job has expired and because we are also online,
     // this would execute `scheduleOperations()` and we could try to start creating outgoing P2P
     // connections before the DELAY_AFTER_ONLINE below (we want to accept first incoming P2P).
-    if (self.scheduleJobId) {
-        [self.scheduleJobId cancel];
-        self.scheduleJobId = nil;
-    }
+    [self updateScheduleJobWithJobId:nil];
 
     // A twinlife::conversation::synchronize was asked in the past but it didn't complete.
     // do it immediately because we have the connection to Twinlife server and this may not
     // be the case if the P2P connection reaches the timeout.
-    for (TLConversationOperationQueue *operations in self.waitingOperations.queue) {
-        TLConversationImpl *conversationImpl = operations.conversationImpl;
-        if (conversationImpl && conversationImpl.needSynchronize) {
+    NSMutableArray<TLConversationImpl *> *toSynchronize = nil;
+    @synchronized(self) {
+        for (TLConversationOperationQueue *operations in self.waitingOperations.queue) {
+            TLConversationImpl *conversationImpl = operations.conversationImpl;
+            if (conversationImpl && conversationImpl.needSynchronize) {
+                if (!toSynchronize) {
+                    toSynchronize = [[NSMutableArray alloc] init];
+                }
+                [toSynchronize addObject:conversationImpl];
+            }
+        }
+    }
+    if (toSynchronize) {
+        for (TLConversationImpl *conversationImpl in toSynchronize) {
             [self.conversationService askConversationSynchronizeWithConversation:conversationImpl];
         }
     }
@@ -487,14 +519,16 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         for (TLDatabaseIdentifier *conversationId in self.deferredOperations) {
             NSMutableArray<TLConversationServiceOperation *> *deferredList = self.deferredOperations[conversationId];
             id<TLConversation> conversation = [self.conversationService getConversationWithId:conversationId];
-            if (!conversation || !deferredList) {
+            if (!conversation || !deferredList || ![conversation isKindOfClass:[TLConversationImpl class]]) {
                 continue;
             }
 
-            BOOL isActive = [self.activeConnections containsObject:conversation];
+            TLConversationImpl *conversationImpl = (TLConversationImpl *)conversation;
+            TLConversationConnection *connection = conversationImpl.connection;
+            BOOL isActive = connection && [self.activeConnections containsObject:connection];
             TLConversationOperationQueue *operations = self.conversationId2Operations[conversationId];
             if (!operations) {
-                operations = [[TLConversationOperationQueue alloc] initWithConversation:conversation];
+                operations = [[TLConversationOperationQueue alloc] initWithConversation:conversationImpl];
                 self.conversationId2Operations[conversationId] = operations;
 
             } else {
@@ -509,7 +543,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             if (!isActive) {
                 [self.waitingOperations addObject:operations allowDuplicate:NO];
             }
-            schedule = isActive || self.activeOperations.count < MAX_BACKGROUND_ACTIVE_CONVERSATIONS;
+            schedule = schedule || isActive || self.activeOperations.count < MAX_BACKGROUND_ACTIVE_CONVERSATIONS;
         }
 
         self.deferredOperations = nil;
@@ -526,8 +560,11 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 
     int limit = [self.jobService isForeground] ? MAX_FOREGROUND_ACTIVE_CONVERSATIONS : MAX_BACKGROUND_ACTIVE_CONVERSATIONS;
 
-    DDLogInfo(@"%@ getActiveConversationsLimit=%d", LOG_TAG, limit);
+    if (limit != self.currentLimit) {
+        DDLogInfo(@"%@ getActiveConversationsLimit set to %d", LOG_TAG, limit);
 
+        self.currentLimit = limit;
+    }
     return limit;
 }
 
@@ -535,11 +572,12 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     DDLogVerbose(@"%@ scheduleOperationsWithConversation: %@", LOG_TAG, conversation.identifier);
 
     BOOL canExecute;
+    BOOL needReschedule = NO;
     int limit = [self getActiveConversationsLimit];
     TLConversationOperationQueue *operations;
     @synchronized(self) {
         operations = self.conversationId2Operations[conversation.identifier];
-        
+
         if (!operations || operations.count == 0) {
             return;
         }
@@ -547,22 +585,48 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         if (!canExecute && [conversation hasPeer] && [self.twinlife isTwinlifeOnline]) {
             canExecute = ((self.activeOperations.count < limit)
                           && (!operations.deadline || [[NSDate date] compare:operations.deadline] != NSOrderedAscending));
+
+            // Check if we must trigger the scheduler for other pending operations.
+            if (!canExecute && self.enable && !self.isReschedulePending && self.waitingOperations.count > 0) {
+                self.isReschedulePending = YES;
+                needReschedule = YES;
+            }
         }
     }
     if (canExecute) {
+        DDLogInfo(@"%@ scheduleOperationsWithConversation: %@ execute %lu operations", LOG_TAG, conversation.identifier, (unsigned long)operations.count);
+
         [self.conversationService executeOperationWithConversation:conversation];
+
+    } else if (needReschedule) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, RESCHEDULE_DELAY * NSEC_PER_MSEC), self.executorQueue, ^{
+            [self scheduleOperations];
+        });
     }
 }
 
 - (void)scheduleJobWithDelay:(NSTimeInterval)delay {
     DDLogVerbose(@"%@ scheduleJobWithDelay: %f", LOG_TAG, delay);
 
-    if (self.scheduleJobId) {
-        [self.scheduleJobId cancel];
-        self.scheduleJobId = nil;
-    }
     if (delay != TIME_INFINITY) {
-        self.scheduleJobId = [self.jobService scheduleWithJob:self delay:delay priority:TLJobPriorityMessage];
+        [self updateScheduleJobWithJobId:[self.jobService scheduleWithJob:self delay:delay priority:TLJobPriorityMessage]];
+    } else {
+        [self updateScheduleJobWithJobId:nil];
+    }
+}
+
+/// Install the job that runs the scheduler and cancel the previous job.  The scheduleOperations is called from
+/// several threads: the job id is protected by the scheduler lock but the job service is called outside of that lock.
+- (void)updateScheduleJobWithJobId:(nullable TLJobId *)jobId {
+    DDLogVerbose(@"%@ updateScheduleJobWithJobId: %@", LOG_TAG, jobId);
+
+    TLJobId *previousJobId;
+    @synchronized(self) {
+        previousJobId = self.scheduleJobId;
+        self.scheduleJobId = jobId;
+    }
+    if (previousJobId) {
+        [previousJobId cancel];
     }
 }
 
@@ -583,9 +647,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
                 nextDelay = [self.nextIdleCheckTime timeIntervalSinceDate:now];
             }
         }
-        if (nextDelay != TIME_INFINITY) {
-            [self scheduleJobWithDelay:nextDelay];
-        }
+        [self scheduleJobWithDelay:nextDelay];
         return;
     }
 
@@ -613,18 +675,26 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         }
 
         // Run the operations for the conversation if the deadline has passed and the limit is not reached.
-        while (active + scheduled < limit && scheduled < pending) {
-            TLConversationOperationQueue *operations = (TLConversationOperationQueue *)self.waitingOperations.queue[scheduled];
+        int position = 0;
+        while (active + scheduled < limit && position < pending) {
+            TLConversationOperationQueue *operations = (TLConversationOperationQueue *)self.waitingOperations.queue[position];
+            position++;
             if (!operations || !operations.conversationImpl) {
-                break;
+                continue;
             }
             if (operations.deadline && [now compare:operations.deadline] == NSOrderedAscending) {
                 deadline = operations.deadline;
                 break;
             }
 
-            scheduled++;
-            [self.conversationService executeOperationWithConversation:operations.conversationImpl];
+            // Spread the creation of the outgoing P2P connections to avoid a burst of connections.
+            TLConversationImpl *conversationImpl = operations.conversationImpl;
+            if ([conversationImpl hasPeer]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, scheduled * SCHEDULE_SPREAD_DELAY * NSEC_PER_MSEC), self.executorQueue, ^{
+                    [self.conversationService executeOperationWithConversation:conversationImpl];
+                });
+                scheduled++;
+            }
         }
 
         if (self.nextIdleCheckTime) {
@@ -646,7 +716,10 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 - (void)runJob {
     DDLogVerbose(@"%@ runJob", LOG_TAG);
     
-    self.scheduleJobId = nil;
+    // The job is running: forget it so that scheduleOperations does not cancel it.
+    @synchronized(self) {
+        self.scheduleJobId = nil;
+    }
     [self processIdleConnections];
     [self scheduleOperations];
 }
@@ -750,8 +823,11 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
                     break;
                         
                 case TLConversationServiceOperationTypePushFile: {
-                    notification.operation = TLPeerConnectionServiceNotificationOperationPushFile;
                     notification.priority = TLPeerConnectionServiceNotificationPriorityHigh;
+                    if (notification.operation == TLPeerConnectionServiceNotificationOperationPushMessage || ![operation isKindOfClass:[TLPushFileOperation class]]) {
+                        break;
+                    }
+                    notification.operation = TLPeerConnectionServiceNotificationOperationPushFile;
                     TLPushFileOperation *pushFileOperation = (TLPushFileOperation *)operation;
                     TLFileDescriptor *fileDescriptor = pushFileOperation.fileDescriptor;
                     if (!fileDescriptor) {
@@ -785,7 +861,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
                 default:
                     break;
             }
-            if (notification.operation != TLPeerConnectionServiceNotificationOperationNotDefined) {
+            if (notification.operation == TLPeerConnectionServiceNotificationOperationPushMessage) {
                 break;
             }
         }
@@ -809,7 +885,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         TLConversationOperationQueue *operations = self.conversationId2Operations[conversationId];
 
         // Operations for the conversation are now active: move them from waiting to active list.
-        if (operations && ![self.activeOperations containsObject:operations]) {
+        if (operations) {
             if (![self.activeOperations containsObject:operations]) {
                 [self.activeOperations addObject:operations];
             }
@@ -869,6 +945,8 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         });
     }
     if (state == TLConversationStateOpen) {
+        DDLogInfo(@"%@ startOperationsWithConnection: %@ operation: %@", LOG_TAG, conversationId, operation);
+
         [conversationImpl resetDelay];
     }
     return operation;
@@ -882,6 +960,9 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     TLConversationOperationQueue *operations;
     TLConversationImpl *conversation = connection.conversation;
     @synchronized(self) {
+        if (![self.activeConnections containsObject:connection]) {
+            DDLogInfo(@"%@ closeWithConnection: %@ was not active", LOG_TAG, conversation.identifier);
+        }
         [self.activeConnections removeObject:connection];
 
         operations = self.conversationId2Operations[conversation.identifier];
@@ -895,7 +976,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             if (operations.count > 0) {
                 TLConversationServiceOperation *operation = operations.queue[0];
                 synchronizePeerNotification = !retryImmediately && operation.type != TLConversationServiceOperationTypeSynchronizeConversation;
-                NSTimeInterval delay = retryImmediately ? RETRY_IMMEDIATELY_DELAY : conversation.delay / 1000;
+                NSTimeInterval delay = retryImmediately ? RETRY_IMMEDIATELY_DELAY : conversation.delay / 1000.0;
 
                 // Put back the operations in the waiting queue with a new deadline.
                 operations.deadline = [[NSDate alloc] initWithTimeIntervalSinceNow:delay];
@@ -911,11 +992,17 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             self.isReschedulePending = YES;
             needReschedule = YES;
         }
+
+        // No active connection, clear immediately the idle check time to avoid a spurious schedule
+        // created by scheduleOperations for the IDLE detection check.
+        if (self.activeConnections.count == 0) {
+            self.nextIdleCheckTime = nil;
+        }
     }
-    DDLogInfo(@"%@ closeWithConversation: %@ pending operations: %d", LOG_TAG, conversation.identifier, operations ? (int)operations.count : 0);
+    DDLogInfo(@"%@ closeWithConnection: %@ pending operations: %d needReschedule: %d delay: %lld", LOG_TAG, conversation.identifier, operations ? (int)operations.count : 0, needReschedule, conversation.delay);
 
     if (needReschedule) {
-        DDLogInfo(@"%@ closeWithConversation: %@ start scheduler in 1s", LOG_TAG, conversation.identifier);
+        DDLogInfo(@"%@ closeWithConnection: %@ start scheduler in %lld ms", LOG_TAG, conversation.identifier, DELAY_BEFORE_SCHEDULE);
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, DELAY_BEFORE_SCHEDULE * NSEC_PER_MSEC), self.executorQueue, ^{
             [self scheduleOperations];
@@ -1007,6 +1094,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     TLConversationOperationQueue *operations;
     TLDatabaseIdentifier *identifier = [conversation identifier];
     NSDate *now = [NSDate date];
+    int limit = [self getActiveConversationsLimit];
     @synchronized(self) {
         BOOL isActive;
         operations = self.conversationId2Operations[identifier];
@@ -1019,7 +1107,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             isActive = NO;
             
         } else {
-            isActive = [self.waitingOperations containsObject:operations];
+            isActive = ![self.waitingOperations containsObject:operations];
             if (isActive) {
                 // We can execute if we are connected and this is a first operation.
                 canExecute = operations.count == 0 && [operation canExecuteWithConversation:conversation];
@@ -1038,14 +1126,14 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         // for the same conversation and if we try to execute the SYNCHRONIZE, we will create an outgoing P2P before
         // trying to accept the incoming P2P: it will be rejected with BUSY.  There is no way to be aware whether such
         // incoming P2P is pending or not and the small delay is here to avoid that.
-        if (delay > 0 && [now compare:operations.deadline] <= 0) {
+        if (delay > 0 && (!operations.deadline || [operations.deadline compare:now] != NSOrderedDescending)) {
             operations.deadline = [NSDate dateWithTimeInterval:delay sinceDate:now];
         }
         [operations addObject:operation allowDuplicate:NO];
         if (!isActive) {
             [self.waitingOperations addObject:operations allowDuplicate:NO];
         }
-        schedule = isActive || self.activeOperations.count < MAX_FOREGROUND_ACTIVE_CONVERSATIONS;
+        schedule = isActive || self.activeOperations.count < limit;
     }
     if (canExecute) {
         [self.conversationService executeFirstOperationWithConversation:conversation operation:operation];
@@ -1093,6 +1181,9 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         if (operations) {
             // We must remove the list of operations from the waiting queue when we modify it.
             BOOL removed = [self.waitingOperations containsObject:operations];
+            if (removed) {
+                [self.waitingOperations removeObject:operations];
+            }
             [operations removeObject:operation];
 
             // Remove the list of operations when it becomes empty and it is in the waiting queue.
@@ -1102,6 +1193,23 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
                 [self.waitingOperations addObject:operations allowDuplicate:NO];
             }
         }
+    }
+}
+
+- (void)resetOperation:(nonnull TLConversationServiceOperation *)operation connection:(nonnull TLConversationConnection *)connection {
+    DDLogVerbose(@"%@ resetOperation: %@ connection: %@", LOG_TAG, operation, connection.conversation.identifier);
+
+    TLConversationImpl *conversation = connection.conversation;
+    BOOL canExecute;
+    @synchronized(self) {
+        [operation updateWithRequestId:TLConversationServiceOperation.NO_REQUEST_ID];
+
+        TLConversationOperationQueue *operations = self.conversationId2Operations[conversation.identifier];
+        canExecute = operations && operations.count > 0 && operations.queue[0] == operation && [operation canExecuteWithConversation:conversation];
+    }
+
+    if (canExecute) {
+        [self.conversationService executeFirstOperationWithConversation:conversation operation:operation];
     }
 }
 
@@ -1168,7 +1276,8 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 }
 
 - (void)finishInvokeOperation:(nullable TLConversationServiceOperation *)operation conversation:(nonnull TLConversationImpl*)conversation {
-    
+    DDLogVerbose(@"%@ finishInvokeOperation: %@ conversation: %@", LOG_TAG, operation, conversation.identifier);
+
     if (operation) {
         [self.serviceProvider deleteOperationWithOperationId:operation.id];
     }
@@ -1203,7 +1312,8 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     if (nextOperation && [nextOperation canExecuteWithConversation:conversation]) {
         [self.conversationService executeFirstOperationWithConversation:conversation operation:nextOperation];
     } else if (operations) {
-        [self.conversationService executeOperationWithConversation:conversation];
+        // The next operation needs a P2P connection: let the scheduler check the limit and the deadline.
+        [self scheduleOperationsWithConversation:conversation];
     }
 }
 
@@ -1217,21 +1327,48 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     }
 }
 
+- (void)deleteConversationWithConversation:(nonnull TLConversationImpl *)conversation {
+    DDLogVerbose(@"%@ deleteConversationWithConversation: %@", LOG_TAG, conversation.identifier);
+
+    [self removeOperationsWithConversation:conversation deletedOperations:nil];
+
+    TLConversationConnection *connection = conversation.connection;
+    if (connection) {
+        @synchronized(self) {
+            [self.activeConnections removeObject:connection];
+        }
+    }
+}
+
 - (void)removeOperationsWithConversation:(nonnull TLConversationImpl *)conversation deletedOperations:(nullable NSMutableArray<NSNumber *> *)deletedOperations {
-    DDLogVerbose(@"%@ removeOperationsWithConversation: %@", LOG_TAG, conversation.identifier);
-    
+    DDLogVerbose(@"%@ removeOperationsWithConversation: %@ deletedOperations: %@", LOG_TAG, conversation.identifier, deletedOperations);
+
     @synchronized(self) {
         TLConversationOperationQueue *operations = self.conversationId2Operations[conversation.identifier];
         if (operations) {
             if (deletedOperations) {
+                // The waiting queue is sorted on the first operation: take the queue out before modifying it.
+                BOOL removed = [self.waitingOperations containsObject:operations];
+                if (removed) {
+                    [self.waitingOperations removeObject:operations];
+                }
                 [operations removeOperationsWithList:deletedOperations];
                 if (operations.count == 0) {
                     [self.conversationId2Operations removeObjectForKey:conversation.identifier];
-                    [self.waitingOperations removeObject:operations];
+                    [self.activeOperations removeObject:operations];
+                } else if (removed) {
+                    [self.waitingOperations addObject:operations allowDuplicate:NO];
                 }
             } else {
                 [self.conversationId2Operations removeObjectForKey:conversation.identifier];
+                [self.activeOperations removeObject:operations];
                 [self.waitingOperations removeObject:operations];
+            }
+        }
+        if (!deletedOperations && self.deferredOperations) {
+            [self.deferredOperations removeObjectForKey:conversation.identifier];
+            if (self.deferredOperations.count == 0) {
+                self.deferredOperations = nil;
             }
         }
     }
@@ -1241,15 +1378,15 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     DDLogInfo(@"%@ removeAllOperations", LOG_TAG);
 
     @synchronized(self) {
+        [self.activeConnections removeAllObjects];
         [self.activeOperations removeAllObjects];
         [self.waitingOperations removeAllObjects];
         [self.conversationId2Operations removeAllObjects];
-
-        if (self.scheduleJobId) {
-            [self.scheduleJobId cancel];
-            self.scheduleJobId = nil;
-        }
+        self.deferredOperations = nil;
+        self.nextIdleCheckTime = nil;
+        self.isReschedulePending = NO;
     }
+    [self updateScheduleJobWithJobId:nil];
 }
 
 @end

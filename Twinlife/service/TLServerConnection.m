@@ -8,6 +8,7 @@
  */
 #import <CocoaLumberjack.h>
 #include <stdatomic.h>
+#import <objc/runtime.h>
 
 #import "TLServerConnection.h"
 #import "TLConnectivityServiceImpl.h"
@@ -26,6 +27,14 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define MAX_PROXIES 6
 #define PROXY_START_DELAY        (((5000 / 8) << 12) & 0x003FF000)  // around 5000ms, see wscontainer.h in libwebsockets
 #define PROXY_FIRST_START_DELAY  (((500 / 8) << 22) & 0x7FC00000)   // around 500ms
+#define NATIVE_CONNECT_TIMEOUT   20000                               // 20s for libwebsockets to connect to the signaling server (ms)
+#define CONNECTION_TIMEOUT       (30000LL * 1000LL * 1000LL)         // 30s watchdog (ns): must be longer than NATIVE_CONNECT_TIMEOUT so that the native timeout error is the normal path
+
+// Key of the session id we attach to each TLWebSocket: the native sessionId is lost (-1) as soon as the socket
+// is closed and we need it in onClose:/onConnectError: to recognize a stale session.
+// NB: On Android the JNI bridge passes the session ID as a parameter of every callback, so this workaround
+// is not needed there. Aligning TLWebSocketDelegate with its JNI counterpart might be worth it.
+static const void *kWebSocketSessionIdKey = &kWebSocketSessionIdKey;
 
 @interface TLSocketProxyDescriptor ()
 
@@ -273,7 +282,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (BOOL)isConnecting {
     DDLogVerbose(@"%@ isConnecting (session: %ld)", LOG_TAG, self.sessionId);
     
-    return self.isConnecting;
+    return self.connecting;
 }
 
 - (BOOL)isOpened {
@@ -289,7 +298,16 @@ static const int ddLogLevel = DDLogLevelWarning;
         if (self.isConnected) {
             result = TLConnectionStatusConnected;
         } else if (self.connecting) {
-            result = TLConnectionStatusConnecting;
+            // The native session may fail without calling back: never remain stuck in the connecting state.
+            if ([TLTwinlife timestamp] - (int64_t)self.connectStartTime > CONNECTION_TIMEOUT) {
+                DDLogInfo(@"%@ session %ld connection to %@ timed out: closing it", LOG_TAG, self.sessionId, self.hostName);
+                [self.session close];
+                self.session = nil;
+                self.connecting = NO;
+                result = TLConnectionStatusNoService;
+            } else {
+                result = TLConnectionStatusConnecting;
+            }
         } else if (self.disconnecting) {
             result = TLConnectionStatusDisconnecting;
         } else {
@@ -304,13 +322,16 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (BOOL)connect {
     DDLogVerbose(@"%@ connect to %@:%d", LOG_TAG, self.hostName, self.hostPort);
     
+    long sessionId;
     @synchronized (self) {
         if (self.connecting || self.isConnected) {
             return YES;
         }
         self.connecting = YES;
+        self.connectStartTime = [TLTwinlife timestamp];
         self.disconnecting = NO;
         self.activeProxy = nil;
+        sessionId = ++self.sessionId;
     }
     
     TLProxyDescriptor *lastProxy = [self.connectivityService lastProxyDescriptor];
@@ -360,27 +381,38 @@ static const int ddLogLevel = DDLogLevelWarning;
         }
     }
     
-    self.sessionId++;
     int method = TL_CONFIG_SECURE | TL_CONFIG_DIRECT_CONNECT | PROXY_START_DELAY;
     if (lastProxy) {
         method |= TL_CONFIG_FIRST_PROXY | PROXY_FIRST_START_DELAY;
     }
     self.currentStats = nil;
-    
-    DDLogInfo(@"%@ connecting to %@:%d as session %ld", LOG_TAG, self.hostName, self.hostPort, self.sessionId);
-    self.session = [self.container createWithSession:self.sessionId delegate:self port:self.hostPort host:self.hostName customSNI:nil path:@"/twinlife/server" method:method timeout:20000 proxies:proxies];
-    if (self.session == nil) {
-        DDLogInfo(@"%@ connection to %@:%d failed (network issue)", LOG_TAG, self.hostName, self.hostPort);
-        
-        // When a nil session is returned, it means the connection failed immediately due to network
-        // connectivity issues.
-        @synchronized (self) {
+
+    DDLogInfo(@"%@ connecting to %@:%d as session %ld", LOG_TAG, self.hostName, self.hostPort, sessionId);
+    TLWebSocket *session = [self.container createWithSession:sessionId delegate:self port:self.hostPort host:self.hostName customSNI:nil path:@"/twinlife/server" method:method timeout:NATIVE_CONNECT_TIMEOUT proxies:proxies];
+    if (session) {
+        objc_setAssociatedObject(session, kWebSocketSessionIdKey, @(sessionId), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    @synchronized (self) {
+        if (session && self.connecting && sessionId == self.sessionId) {
+            self.session = session;
+            return YES;
+        }
+        if (sessionId == self.sessionId) {
             self.connecting = NO;
         }
-        return NO;
-    } else {
-        return YES;
     }
+    if (!session) {
+        DDLogInfo(@"%@ connection to %@:%d failed (network issue)", LOG_TAG, self.hostName, self.hostPort);
+
+        // When a nil session is returned, it means the connection failed immediately due to network
+        // connectivity issues.
+        return NO;
+    }
+
+    // disconnect or a connection timeout occurred while creating the session: drop it.
+    DDLogInfo(@"%@ dropping session %ld to %@ (disconnect or timeout while connecting)", LOG_TAG, sessionId, self.hostName);
+    [session close];
+    return YES;
 }
 
 - (BOOL)disconnect {
@@ -393,6 +425,12 @@ static const int ddLogLevel = DDLogLevelWarning;
         session = self.session;
         wasConnected = self.isConnected;
         self.disconnecting = wasConnected;
+        if (session == nil && self.connecting) {
+            // A connect() is creating the session: invalidate its session id so that it drops the session
+            // and the callbacks of that session are ignored (we notify the delegate below, only once).
+            DDLogInfo(@"%@ invalidating session %ld being created", LOG_TAG, self.sessionId);
+            self.sessionId++;
+        }
         self.session = nil;
         self.connecting = NO;
         self.isConnected = NO;
@@ -480,14 +518,26 @@ static const int ddLogLevel = DDLogLevelWarning;
     }
 }
 
+/// Get the session id of a websocket created by connect: the native sessionId is -1 once the socket is closed.
+- (long)sessionIdOfWebSocket:(nonnull TLWebSocket *)websocket {
+    
+    NSNumber *sessionId = objc_getAssociatedObject(websocket, kWebSocketSessionIdKey);
+    return sessionId ? sessionId.longValue : [websocket sessionId];
+}
+
 #pragma mark TLWebSocketDelegate Delegate
 
 /// Called when a socket connects and is ready for reading and writing. "host" will be an IP address, not a DNS name.
 - (void)onConnect:(nonnull TLWebSocket *)websocket stats:(nonnull NSArray<TLConnectionStats *> *)stats active:(int)active {
-    DDLogVerbose(@"%@ onConnect: %ld active: %d", LOG_TAG, [websocket sessionId], active);
+    DDLogVerbose(@"%@ onConnect: %ld active: %d", LOG_TAG, [self sessionIdOfWebSocket:websocket], active);
 
     TLProxyDescriptor *proxyDescriptor = nil;
     @synchronized (self) {
+        // Ignore a previous session closed by disconnect or a connection timeout: it is being closed natively.
+        if (self.session != websocket) {
+            DDLogInfo(@"%@ ignoring connection of stale session %@", LOG_TAG, websocket);
+            return;
+        }
         self.connecting = NO;
         self.isConnected = YES;
         self.disconnecting = NO;
@@ -514,15 +564,22 @@ static const int ddLogLevel = DDLogLevelWarning;
 - (void)onClose:(nonnull TLWebSocket *)websocket {
     DDLogVerbose(@"%@ onClose: %@", LOG_TAG, websocket);
     
-    DDLogInfo(@"%@ session %ld connection to %@ closed", LOG_TAG, self.sessionId, self.hostName);
     @synchronized (self) {
+        // Ignore a stale session (closed by a connection timeout or dropped by connect() after a disconnect):
+        // a newer session was created or the delegate was already notified, we must not drop the newer
+        // session nor notify the delegate again.
+        if ([self sessionIdOfWebSocket:websocket] != self.sessionId) {
+            DDLogInfo(@"%@ ignoring close of stale session %ld (current %ld)", LOG_TAG, [self sessionIdOfWebSocket:websocket], self.sessionId);
+            return;
+        }
         self.session = nil;
         self.connecting = NO;
         self.isConnected = NO;
         self.currentStats = nil;
-        self.disconnecting = YES;
         self.activeProxy = nil;
+        self.disconnecting = YES;
     }
+    DDLogInfo(@"%@ session %ld connection to %@ closed", LOG_TAG, [self sessionIdOfWebSocket:websocket], self.hostName);
     
     [self.delegate onDisconnectWithError:TLConnectionErrorNone];
 
@@ -540,14 +597,18 @@ static const int ddLogLevel = DDLogLevelWarning;
 }
 
 - (void)onConnectError:(nonnull TLWebSocket *)websocket stats:(nonnull NSArray<TLConnectionStats *> *)stats error:(int)error {
-    DDLogVerbose(@"%@ onConnectError: %ld error: %d", LOG_TAG, [websocket sessionId], error);
+    DDLogVerbose(@"%@ onConnectError: %ld error: %d", LOG_TAG, [self sessionIdOfWebSocket:websocket], error);
     
-    DDLogInfo(@"%@ session %ld connection to %@ failed: %d", LOG_TAG, self.sessionId, self.hostName, error);
-
     @synchronized (self) {
+        // Ignore a stale session (closed by a connection timeout or dropped by connect() after a disconnect):
+        // a newer session was created with its own proxy list or the delegate was already notified, we must
+        // not drop the newer session, update the error counters nor notify the delegate again.
+        if ([self sessionIdOfWebSocket:websocket] != self.sessionId) {
+            DDLogInfo(@"%@ ignoring error %d of stale session %ld (current %ld)", LOG_TAG, error, [self sessionIdOfWebSocket:websocket], self.sessionId);
+            return;
+        }
         self.connecting = NO;
         self.isConnected = NO;
-        self.disconnecting = NO;
         self.currentStats = nil;
         self.session = nil;
         self.activeProxy = nil;
@@ -582,14 +643,13 @@ static const int ddLogLevel = DDLogLevelWarning;
                 break;
         }
         // Record the status of proxy errors.
-        for (int i = 1; i < stats.count; i++) {
-            if (i - 1 <= self.proxies.count) {
-                TLConnectionStats *st = stats[i];
-                TLProxyDescriptor *proxyDescriptor = self.proxies[i - 1];
-                proxyDescriptor.proxyStatus = st.lastError;
+        for (TLConnectionStats *st in stats) {
+            if (st.proxyIndex >= 0 && st.proxyIndex < self.proxies.count) {
+                self.proxies[st.proxyIndex].proxyStatus = st.lastError;
             }
         }
     }
+    DDLogInfo(@"%@ session %ld connection to %@ failed: %d", LOG_TAG, [self sessionIdOfWebSocket:websocket], self.hostName, error);
     
     // Reconnect after a delay that depends on the error we got.
     // A random delay is added to make sure devices will not reconnect at the same time
