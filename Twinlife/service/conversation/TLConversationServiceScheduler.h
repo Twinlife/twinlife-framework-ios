@@ -30,7 +30,23 @@
  * the askConversationSynchronizeWithConversation() during the Twinlife re-connection phase.
  * scheduleOperations() is then called to decide which conversation operations to execute.
  *
- * 2. P2P connection
+ * 2. Scheduling
+ * For the conversations that need a P2P connection, scheduleOperations() first asks the server with
+ * a session-prepare whether the peers can be reached.  The outgoing P2P connections are then created
+ * from onSessionPrepareWithOperations() for the peers that have a positive priority, the highest
+ * priority first and within the limit of active P2P connections.  A negative priority means the peer
+ * is revoked and the conversation is deleted.  A zero priority means the peer cannot be awakened:
+ * the conversation is tried again later and the peer is asked to synchronize as when a P2P connection
+ * is closed.
+ *
+ * The scheduler does not create outgoing P2P connections before the next schedule time: it is set
+ * 500ms after a P2P connection is closed, after the first P2P connection is opened and after we get
+ * online in background.  When scheduleOperations() is called before that time, it only handles the
+ * active conversations and it setups the job to run again at that time.  This delay only applies to
+ * the scheduler: scheduleOperationsWithConversation(), which is used when an operation is added for
+ * a conversation, creates the P2P connection immediately if the limit is not reached.
+ *
+ * 3. P2P connection
  * Before starting an outgoing P2P connection, the prepareNotificationWithConversation() method
  * builds the notification object that indicates what operations are queued.  The list of active
  * operations is updated.
@@ -52,7 +68,7 @@
  * While the list of conversations with opened P2P connection is not empty, a job is scheduled
  * every 5 second to look at idle P2P connection and close them.
  *
- * 3. Notification Service Extension or Share Extension
+ * 4. Notification Service Extension or Share Extension
  * The notification service extension can be started and it can handle some pending operations.
  * That process can run for a long time but it is connected to the OpenFire server only for the
  * duration to handle the incoming message. It can handle operations for the incoming P2P

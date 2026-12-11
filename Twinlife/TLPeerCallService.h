@@ -47,6 +47,34 @@ typedef enum {
 @end
 
 //
+// Interface: TLSessionTarget
+//
+
+/// A P2P session target to check with sessionPrepare: the identity twincode and the peer twincode.
+@interface TLSessionTarget : NSObject
+
+@property (readonly, nonnull) NSUUID *twincodeOutboundId;
+@property (readonly, nonnull) NSUUID *peerTwincodeOutboundId;
+
+- (nonnull instancetype)initWithTwincodeOutboundId:(nonnull NSUUID *)twincodeOutboundId peerTwincodeOutboundId:(nonnull NSUUID *)peerTwincodeOutboundId;
+
+@end
+
+//
+// Interface: TLSessionPriority
+//
+
+/// The priority returned by sessionPrepare for a peer twincode.
+@interface TLSessionPriority : NSObject
+
+@property (readonly, nonnull) NSUUID *peerTwincodeOutboundId;
+@property (readonly) int priority;
+
+- (nonnull instancetype)initWithPeerTwincodeOutboundId:(nonnull NSUUID *)peerTwincodeOutboundId priority:(int)priority;
+
+@end
+
+//
 // Protocol: TLPeerCallServiceDelegate
 //
 

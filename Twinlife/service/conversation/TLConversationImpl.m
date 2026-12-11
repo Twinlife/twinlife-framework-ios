@@ -423,6 +423,7 @@ static const int BACKOFF_DELAYS_COUNT = sizeof(BACKOFF_DELAYS) / sizeof(BACKOFF_
         case TLPeerConnectionServiceTerminateReasonNoPrivateKey:
         case TLPeerConnectionServiceTerminateReasonEncryptError:
         case TLPeerConnectionServiceTerminateReasonDecryptError:
+        case TLPeerConnectionServiceTerminateReasonNoWakeup:
             self.delayPos = BACKOFF_DELAYS_COUNT - 1;
             break;
             

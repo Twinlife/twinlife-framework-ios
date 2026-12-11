@@ -299,6 +299,8 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
             return @"schedule";
         case TLPeerConnectionServiceTerminateReasonMerge:
             return @"merge";
+        case TLPeerConnectionServiceTerminateReasonNoWakeup:
+            return @"no-wakeup";
         case TLPeerConnectionServiceTerminateReasonUnknown:
             return @"unknown";
         default:
@@ -349,6 +351,9 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
     }
     if ([reason isEqualToString:@"merge"]) {
         return TLPeerConnectionServiceTerminateReasonMerge;
+    }
+    if ([reason isEqualToString:@"no-wakeup"]) {
+        return TLPeerConnectionServiceTerminateReasonNoWakeup;
     }
     return TLPeerConnectionServiceTerminateReasonUnknown;
 }
@@ -403,6 +408,9 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
         case TLBaseServiceErrorCodeItemNotFound:
             return TLPeerConnectionServiceTerminateReasonGone;
 
+        case TLBaseServiceErrorCodeQueuedNoWakeup:
+            return TLPeerConnectionServiceTerminateReasonNoWakeup;
+
         default:
             return TLPeerConnectionServiceTerminateReasonUnknown;
     }
@@ -423,7 +431,7 @@ static NSData *PEER_CONNECTION_SERVICE_LEADING_PADDING;
     configuration.tcpCandidatePolicy = withMedia ? RTCTcpCandidatePolicyDisabled : RTCTcpCandidatePolicyEnabled;
     
     // Disable SRTP_AES128_CM_SHA1_32 and enable SRTP_AEAD_AES_256_GCM.
-    configuration.cryptoOptions = [[RTC_OBJC_TYPE(RTCCryptoOptions) alloc] initWithSrtpEnableGcmCryptoSuites:true srtpEnableAes128Sha1_32CryptoCipher:false srtpEnableEncryptedRtpHeaderExtensions:false sframeRequireFrameEncryption:false];
+    configuration.cryptoOptions = [[RTC_OBJC_TYPE(RTCCryptoOptions) alloc] initWithSrtpEnableGcmCryptoSuites:true srtpPreferGcmCryptoSuites:false srtpEnableAes128Sha1_32CryptoCipher:false srtpEnableAes128Sha1_80CryptoCipher:true srtpEnableEncryptedRtpHeaderExtensions:false sframeRequireFrameEncryption:false];
     return configuration;
 }
 

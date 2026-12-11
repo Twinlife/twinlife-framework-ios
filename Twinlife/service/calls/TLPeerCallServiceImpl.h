@@ -116,6 +116,20 @@ typedef void (^TLSessionConsumer) (TLBaseServiceErrorCode status, NSNumber * _Nu
 @end
 
 //
+// Interface: TLSessionPreparePendingRequest ()
+//
+
+typedef void (^TLSessionPrepareConsumer) (TLBaseServiceErrorCode errorCode, NSArray<TLSessionPriority *> * _Nullable priorities);
+
+@interface TLSessionPreparePendingRequest : TLPendingRequest
+
+@property (readonly, nonnull) TLSessionPrepareConsumer consumer;
+
+-(nonnull instancetype)initWithBlock:(nonnull TLSessionPrepareConsumer)block;
+
+@end
+
+//
 // Interface: TLPeerCallService ()
 //
 
@@ -134,6 +148,18 @@ typedef void (^TLSessionConsumer) (TLBaseServiceErrorCode status, NSNumber * _Nu
 + (nonnull TLBinaryPacketIQSerializer *)IQ_ON_SESSION_UPDATE_SERIALIZER;
 
 + (nonnull TLBinaryPacketIQSerializer *)IQ_ON_TRANSPORT_INFO_SERIALIZER;
+
+/// Ask the server whether a P2P connection can be made for each session target.  The server checks
+/// each twincode and returns the list of peer twincodes with a priority:
+/// - a negative value indicates that the peer twincode is not valid,
+/// - zero indicates that the peer device is not connected and that it cannot be awakened,
+/// - a positive value indicates that a P2P connection can be opened, the peer twincode with
+///   the highest priority must be served first.
+///
+/// @param targets the list of session targets composed of the identity twincode and the peer twincode.
+/// @param block the completion handler executed when the server sends us its response, it receives
+///              the list of peer twincodes with their priority.
+- (void)sessionPrepareWithTargets:(nonnull NSArray<TLSessionTarget *> *)targets withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, NSArray<TLSessionPriority *> *_Nullable priorities))block;
 
 /// Send the session-initiate to start a P2P connection with the peer.
 ///

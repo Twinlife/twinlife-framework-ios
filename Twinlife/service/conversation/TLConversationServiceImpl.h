@@ -138,6 +138,9 @@
 
 - (void)deleteConversation:(nonnull TLConversationImpl *)conversationImpl;
 
+/// The peer has gone or was revoked: delete the conversation and inform the upper layer so that the conversation is cleaned.
+- (void)revokeConversation:(nonnull TLConversationImpl *)conversationImpl;
+
 - (BOOL)resetWithConversation:(nonnull id<TLConversation>)conversation resetList:(nonnull NSDictionary<NSUUID *, TLDescriptorId *> *)resetList clearMode:(TLConversationServiceClearMode)clearMode;
 
 - (void)deleteFilesWithConversation:(nonnull id <TLConversation>)conversation;

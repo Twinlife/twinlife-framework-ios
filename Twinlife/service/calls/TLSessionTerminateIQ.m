@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2024 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -123,6 +123,9 @@
         case TLPeerConnectionServiceTerminateReasonNotEncrypted:
             [encoder writeEnum:20];
             break;
+        case TLPeerConnectionServiceTerminateReasonNoWakeup:
+            [encoder writeEnum:21];
+            break;
         case TLPeerConnectionServiceTerminateReasonUnknown:
         default:
             [encoder writeEnum:11];
@@ -209,6 +212,9 @@
             break;
         case 20:
             reason = TLPeerConnectionServiceTerminateReasonNotEncrypted;
+            break;
+        case 21:
+            reason = TLPeerConnectionServiceTerminateReasonNoWakeup;
             break;
         case 11:
         default:

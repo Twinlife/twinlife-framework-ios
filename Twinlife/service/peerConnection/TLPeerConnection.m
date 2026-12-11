@@ -1634,7 +1634,7 @@ TL_CREATE_ASSERT_POINT(INVALID_CREATE_INCOMING, 310)
         case TLBaseServiceErrorCodeQueuedNoWakeup:
             // If this is a data only P2P session and we have no wait to wakeup the peer, cancel this P2P session
             if (!self.audioSourceOn && !self.videoSourceOn && self.dataSourceOn) {
-                [self terminatePeerConnectionWithTerminateReason:TLPeerConnectionServiceTerminateReasonCancel notifyPeer:YES];
+                [self terminatePeerConnectionWithTerminateReason:TLPeerConnectionServiceTerminateReasonNoWakeup notifyPeer:YES];
             }
             break;
 

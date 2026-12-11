@@ -29,6 +29,7 @@
 #import "TLPushGeolocationOperation.h"
 #import "TLGroupOperation.h"
 #import "TLConversationConnection.h"
+#import "TLPeerCallServiceImpl.h"
 
 #if 0
 // static const int ddLogLevel = DDLogLevelVerbose;
@@ -56,6 +57,12 @@ static const int64_t SCHEDULE_SPREAD_DELAY = 50; // ms between two outgoing P2P 
 static const double TIME_INFINITY = 1.0e10; // A very long time in ms.
 static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 
+// Maximum number of conversations that are checked by a single session-prepare request.
+static const int MAX_SESSION_PREPARE_CONVERSATIONS = 64;
+static const int64_t SESSION_PREPARE_RETRY_DELAY = 10 * 1000; // ms to wait after a session-prepare timeout
+
+// Special priority returned by the server when the peer twincode has expired.
+static const int PRIORITY_REVOKED = -2;
 //
 // Interface: TLConversationOperationQueue
 //
@@ -75,6 +82,20 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 @end
 
 //
+// Interface: TLSessionCandidate
+//
+
+/// A conversation whose peer can be reached with the priority given by the session-prepare.
+@interface TLSessionCandidate : NSObject
+
+@property (readonly) int priority;
+@property (readonly, nonnull) TLConversationImpl *conversationImpl;
+
+- (nonnull instancetype)initWithPriority:(int)priority conversation:(nonnull TLConversationImpl *)conversation;
+
+@end
+
+//
 // Interface: TLConversationServiceScheduler
 //
 
@@ -82,6 +103,7 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 
 @property (readonly, nonnull) TLTwinlife *twinlife;
 @property (readonly, nonnull) TLJobService *jobService;
+@property (readonly, nonnull) TLPeerCallService *peerCallService;
 @property (readonly, nonnull) TLConversationService *conversationService;
 @property (readonly, nonnull) NSMutableArray<TLConversationOperationQueue*> *activeOperations;
 @property (readonly, nonnull) NSMutableArray<TLConversationConnection*> *activeConnections;
@@ -92,8 +114,12 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 @property (nullable) NSMutableDictionary<TLDatabaseIdentifier*, NSMutableArray<TLConversationServiceOperation *>*> *deferredOperations;
 @property (nullable) TLJobId *scheduleJobId;
 @property (nullable) NSDate *nextIdleCheckTime;
-@property BOOL isReschedulePending;
+/// The scheduler must not create outgoing P2P connections before that time (ms).  When it is in
+/// the future, a call to scheduleOperations is planned at that time.
+@property int64_t nextScheduleTime;
 @property int currentLimit;
+/// The operation queues for which a session-prepare request is in progress (nil if there is none).
+@property (nullable) NSArray<TLConversationOperationQueue *> *preparingOperations;
 
 /// Called when the application goes in background.
 - (void)onEnterBackground;
@@ -217,6 +243,28 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 @end
 
 //
+// Implementation: TLSessionCandidate
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLSessionCandidate"
+
+@implementation TLSessionCandidate
+
+- (nonnull instancetype)initWithPriority:(int)priority conversation:(nonnull TLConversationImpl *)conversation {
+    DDLogVerbose(@"%@ initWithPriority: %d conversation: %@", LOG_TAG, priority, conversation.identifier);
+
+    self = [super init];
+    if (self) {
+        _priority = priority;
+        _conversationImpl = conversation;
+    }
+    return self;
+}
+
+@end
+
+//
 // Implementation: TLConversationServiceScheduler
 //
 
@@ -233,12 +281,13 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         _twinlife = twinlife;
         _jobService = [twinlife getJobService];
         _jobService.backgroundJobObserver = self;
+        _peerCallService = [twinlife getPeerCallService];
         _conversationId2Operations = [[NSMutableDictionary alloc] init];
         _conversationService = conversationService;
         _activeOperations = [[NSMutableArray alloc] initWithCapacity:MAX_ACTIVE_CONVERSATIONS];
         _activeConnections = [[NSMutableArray alloc] initWithCapacity:MAX_ACTIVE_CONVERSATIONS];
         _serviceProvider = serviceProvider;
-        _isReschedulePending = NO;
+        _nextScheduleTime = 0;
         _currentLimit = 0;
         _waitingOperations = [[TLQueue alloc] initWithComparator:^NSComparisonResult(id<NSObject> obj1, id<NSObject> obj2) {
             TLConversationOperationQueue *queue1 = (TLConversationOperationQueue *)obj1;
@@ -458,6 +507,11 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     // connections before the DELAY_AFTER_ONLINE below (we want to accept first incoming P2P).
     [self updateScheduleJobWithJobId:nil];
 
+    // A session-prepare that was sent on the previous connection will not be answered.
+    @synchronized(self) {
+        self.preparingOperations = nil;
+    }
+
     // A twinlife::conversation::synchronize was asked in the past but it didn't complete.
     // do it immediately because we have the connection to Twinlife server and this may not
     // be the case if the P2P connection reaches the timeout.
@@ -482,6 +536,10 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     if ([self.jobService isForeground]) {
         [self scheduleOperations];
     } else {
+        @synchronized(self) {
+            [self deferScheduleWithNow:[[NSDate date] timeIntervalSince1970] * 1000 delay:DELAY_AFTER_ONLINE extend:YES];
+        }
+
         // When we are in background and get the connection, there is a great chance that we are
         // awaken due to a push and we can receive an incoming P2P connection.
         // It's best to process them before trying to create outgoing P2P connections.  The goal is
@@ -501,6 +559,8 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         [self.waitingOperations removeAllObjects];
         [self.activeConnections removeAllObjects];
         [self.conversationId2Operations removeAllObjects];
+        self.nextScheduleTime = 0;
+        self.preparingOperations = nil;
     }
 }
 
@@ -583,13 +643,13 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         }
         canExecute = conversation.connection != nil;
         if (!canExecute && [conversation hasPeer] && [self.twinlife isTwinlifeOnline]) {
+            NSDate *now = [NSDate date];
             canExecute = ((self.activeOperations.count < limit)
-                          && (!operations.deadline || [[NSDate date] compare:operations.deadline] != NSOrderedAscending));
+                          && (!operations.deadline || [now compare:operations.deadline] != NSOrderedAscending));
 
             // Check if we must trigger the scheduler for other pending operations.
-            if (!canExecute && self.enable && !self.isReschedulePending && self.waitingOperations.count > 0) {
-                self.isReschedulePending = YES;
-                needReschedule = YES;
+            if (!canExecute && self.enable && self.waitingOperations.count > 0) {
+                needReschedule = [self deferScheduleWithNow:[now timeIntervalSince1970] * 1000 delay:RESCHEDULE_DELAY extend:NO];
             }
         }
     }
@@ -641,8 +701,6 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     // In these cases, we don't schedule operations.
     if (!self.enable || ![self.twinlife isTwinlifeOnline]) {
         @synchronized(self) {
-            self.isReschedulePending = NO;
-
             if (self.nextIdleCheckTime) {
                 nextDelay = [self.nextIdleCheckTime timeIntervalSinceDate:now];
             }
@@ -655,12 +713,16 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
     int scheduled = 0;
     int active;
     int pending;
+    NSMutableArray<TLConversationOperationQueue *> *prepareList = nil;
+    NSMutableArray<TLSessionTarget *> *targets = nil;
 
     // Look at the pending operations and get the closest deadline.
     NSDate *deadline = nil;
     NSTimeInterval idleDelay = TIME_INFINITY;
     @synchronized(self) {
-        self.isReschedulePending = NO;
+        // Outgoing P2P connections must not be created before the next schedule time.
+        NSDate *nextScheduleDate = [[NSDate alloc] initWithTimeIntervalSince1970:self.nextScheduleTime / 1000.0];
+        BOOL isDeferred = [now compare:nextScheduleDate] == NSOrderedAscending;
 
         active = (int) self.activeOperations.count;
         pending = (int) self.waitingOperations.count;
@@ -674,27 +736,54 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             }
         }
 
-        // Run the operations for the conversation if the deadline has passed and the limit is not reached.
+        // Look at the waiting conversations when we can create P2P connections and there is no
+        // session-prepare in progress (the scheduler is called again when we get the response).
+        BOOL canPrepare = !isDeferred && !self.preparingOperations;
         int position = 0;
-        while (active + scheduled < limit && position < pending) {
+        while (canPrepare && active + scheduled < limit && position < pending) {
             TLConversationOperationQueue *operations = (TLConversationOperationQueue *)self.waitingOperations.queue[position];
             position++;
             if (!operations || !operations.conversationImpl) {
                 continue;
             }
+
+            TLConversationImpl *conversationImpl = operations.conversationImpl;
+            if (![conversationImpl hasPeer]) {
+                continue;
+            }
+
+            if (conversationImpl.connection) {
+                // A P2P connection exists for the conversation: no need to ask the server.
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, scheduled * SCHEDULE_SPREAD_DELAY * NSEC_PER_MSEC), self.executorQueue, ^{
+                    [self.conversationService executeOperationWithConversation:conversationImpl];
+                });
+                scheduled++;
+                continue;
+            }
+
             if (operations.deadline && [now compare:operations.deadline] == NSOrderedAscending) {
                 deadline = operations.deadline;
                 break;
             }
 
-            // Spread the creation of the outgoing P2P connections to avoid a burst of connections.
-            TLConversationImpl *conversationImpl = operations.conversationImpl;
-            if ([conversationImpl hasPeer]) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, scheduled * SCHEDULE_SPREAD_DELAY * NSEC_PER_MSEC), self.executorQueue, ^{
-                    [self.conversationService executeOperationWithConversation:conversationImpl];
-                });
-                scheduled++;
+            // A P2P connection is required: ask the server whether the peer can be reached.
+            // We can check more conversations than the limit: it is enforced when we get the response.
+            if (!prepareList) {
+                prepareList = [[NSMutableArray alloc] init];
+                targets = [[NSMutableArray alloc] init];
+            } else if (prepareList.count >= MAX_SESSION_PREPARE_CONVERSATIONS) {
+                break;
             }
+            [prepareList addObject:operations];
+            [targets addObject:[[TLSessionTarget alloc] initWithTwincodeOutboundId:conversationImpl.twincodeOutboundId peerTwincodeOutboundId:conversationImpl.peerTwincodeOutboundId]];
+        }
+        if (prepareList) {
+            self.preparingOperations = prepareList;
+        }
+
+        // We were called too early: make sure the scheduler runs again at the next schedule time.
+        if (isDeferred && pending > 0 && (!deadline || [nextScheduleDate compare:deadline] == NSOrderedAscending)) {
+            deadline = nextScheduleDate;
         }
 
         if (self.nextIdleCheckTime) {
@@ -710,7 +799,203 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
 
     [self scheduleJobWithDelay:nextDelay];
 
-    DDLogInfo(@"%@ scheduleOperations active=%d scheduled=%d pending=%d limit=%d deadline=%@ nextDelay=%f", LOG_TAG, active, scheduled, pending - scheduled, limit, deadline, nextDelay);
+    DDLogInfo(@"%@ scheduleOperations active=%d scheduled=%d preparing=%lu pending=%d limit=%d deadline=%@ nextDelay=%f", LOG_TAG, active, scheduled, (unsigned long)prepareList.count, pending - scheduled, limit, deadline, nextDelay);
+
+    // Ask the server the priority of the peers before creating the P2P connections.
+    if (prepareList) {
+        [self.peerCallService sessionPrepareWithTargets:targets withBlock:^(TLBaseServiceErrorCode errorCode, NSArray<TLSessionPriority *> *priorities) {
+            [self onSessionPrepareWithOperations:prepareList errorCode:errorCode priorities:priorities];
+        }];
+    }
+}
+
+/// Response received from the server after the session-prepare: create the P2P connections for the
+/// conversations whose peer has a positive priority, starting with the highest priority and without
+/// exceeding the limit of active P2P connections.  The conversations whose peer cannot be awakened are
+/// put back in the waiting queue with a new deadline and the peer is asked to synchronize.
+/// The conversations whose peer twincode is not valid are deleted as for a REVOKED termination.
+///
+/// @param preparingOperations the operation queues that were checked by the session-prepare.
+/// @param errorCode the error code returned by the server.
+/// @param priorities the list of peer twincodes with their priority.
+- (void)onSessionPrepareWithOperations:(nonnull NSArray<TLConversationOperationQueue *> *)preparingOperations errorCode:(TLBaseServiceErrorCode)errorCode priorities:(nullable NSArray<TLSessionPriority *> *)priorities {
+    DDLogVerbose(@"%@ onSessionPrepareWithOperations: %lu errorCode: %d priorities: %@", LOG_TAG, (unsigned long)preparingOperations.count, errorCode, priorities);
+
+    int limit = [self getActiveConversationsLimit];
+    int64_t now = [[NSDate date] timeIntervalSince1970] * 1000;
+    NSMutableArray<TLConversationImpl *> *startList = [[NSMutableArray alloc] init];
+    NSMutableArray<TLConversationImpl *> *revokedList = nil;
+    NSMutableArray<TLConversationImpl *> *synchronizeList = nil;
+    int unreachable = 0;
+    int64_t delay;
+    BOOL needReschedule = NO;
+    @synchronized(self) {
+        // Ignore the response of an old request (re-connection or sign out in the middle).
+        if (self.preparingOperations != preparingOperations) {
+
+            return;
+        }
+        self.preparingOperations = nil;
+
+        // We are disconnected: ignore and wait for the re-connection to schedule the operations again.
+        // If we are still connected, the request has timed out and we must try again later.
+        if (errorCode == TLBaseServiceErrorCodeTwinlifeOffline) {
+            if ([self.twinlife isTwinlifeOnline]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SESSION_PREPARE_RETRY_DELAY * NSEC_PER_MSEC), self.executorQueue, ^{
+                    [self scheduleOperations];
+                });
+            }
+
+            return;
+        }
+
+        // Keep the highest priority for each peer twincode.  If the server failed to handle the request,
+        // there is no priority and we proceed as if every peer can be reached.
+        NSMutableDictionary<NSUUID *, NSNumber *> *peerPriorities = nil;
+        if (errorCode == TLBaseServiceErrorCodeSuccess && priorities) {
+            peerPriorities = [[NSMutableDictionary alloc] init];
+            for (TLSessionPriority *priority in priorities) {
+                NSNumber *current = peerPriorities[priority.peerTwincodeOutboundId];
+                if (!current || current.intValue < priority.priority) {
+                    peerPriorities[priority.peerTwincodeOutboundId] = @(priority.priority);
+                }
+            }
+        }
+
+        NSMutableArray<TLSessionCandidate *> *candidates = [[NSMutableArray alloc] init];
+        for (TLConversationOperationQueue *operations in preparingOperations) {
+            TLConversationImpl *conversationImpl = operations.conversationImpl;
+
+            // The conversation was removed or it became active while we were waiting for the server.
+            if (!conversationImpl || ![self.waitingOperations containsObject:operations]) {
+                continue;
+            }
+
+            int priority;
+            if (!peerPriorities) {
+                priority = 1;
+            } else {
+                NSNumber *value = peerPriorities[conversationImpl.peerTwincodeOutboundId];
+                priority = value ? value.intValue : 0;
+            }
+            if (priority > 0) {
+                [candidates addObject:[[TLSessionCandidate alloc] initWithPriority:priority conversation:conversationImpl]];
+                continue;
+            }
+
+            // The peer twincode is not valid: the conversation is deleted as for a REVOKED termination.
+            if (priority == PRIORITY_REVOKED) {
+                if (!revokedList) {
+                    revokedList = [[NSMutableArray alloc] init];
+                }
+                [revokedList addObject:conversationImpl];
+                continue;
+            }
+
+            // The peer is not connected and it cannot be awakened: don't create the P2P connection and try
+            // again later with the highest retry delay as for a GONE termination.
+            // The list must be removed from the waiting queue to change its deadline.
+            [self.waitingOperations removeObject:operations];
+            [conversationImpl nextDelayWithTerminateReason:TLPeerConnectionServiceTerminateReasonNoWakeup];
+            operations.deadline = [[NSDate alloc] initWithTimeIntervalSince1970:(now + conversationImpl.delay) / 1000.0];
+            [self.waitingOperations addObject:operations allowDuplicate:NO];
+            unreachable++;
+
+            // Ask the peer to synchronize as we do when the P2P connection is closed, unless the
+            // first operation is already a synchronize (see closeWithConnection).
+            id<NSObject> firstObject = [operations firstObject];
+            if ([firstObject isKindOfClass:[TLConversationServiceOperation class]]) {
+                TLConversationServiceOperation *firstOperation = (TLConversationServiceOperation *)firstObject;
+                if (firstOperation.type != TLConversationServiceOperationTypeSynchronizeConversation) {
+                    if (!synchronizeList) {
+                        synchronizeList = [[NSMutableArray alloc] init];
+                    }
+                    [synchronizeList addObject:conversationImpl];
+                }
+            }
+        }
+
+        // Highest priority first (the sort is stable: the waiting order is kept for a same priority).
+        [candidates sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(TLSessionCandidate *c1, TLSessionCandidate *c2) {
+            if (c1.priority == c2.priority) {
+                return NSOrderedSame;
+            }
+            return c1.priority > c2.priority ? NSOrderedAscending : NSOrderedDescending;
+        }];
+
+        // Do not create more P2P connections than the limit: the remaining conversations stay in the
+        // waiting queue and they are scheduled again when a P2P connection is closed.
+        int active = (int)self.activeOperations.count;
+        for (TLSessionCandidate *candidate in candidates) {
+            if (active + (int)startList.count >= limit) {
+                break;
+            }
+            [startList addObject:candidate.conversationImpl];
+        }
+
+        // A P2P connection was closed while we were waiting for the server: the outgoing P2P
+        // connections must not be created before the next schedule time.
+        delay = now < self.nextScheduleTime ? self.nextScheduleTime - now : 0;
+
+        // Run the scheduler again once the P2P connections are started to setup the job for the new
+        // deadlines or to check the next waiting conversations when the limit is not reached.
+        if ((startList.count > 0 || unreachable > 0 || active < limit) && self.waitingOperations.count > 0) {
+            int64_t scheduleDelay = delay + (int64_t)startList.count * SCHEDULE_SPREAD_DELAY + DELAY_BEFORE_SCHEDULE;
+            needReschedule = [self deferScheduleWithNow:now delay:scheduleDelay extend:YES];
+        }
+    }
+
+    DDLogInfo(@"%@ onSessionPrepare errorCode=%d prepared=%lu start=%lu unreachable=%d revoked=%lu limit=%d", LOG_TAG, errorCode, (unsigned long)preparingOperations.count, (unsigned long)startList.count, unreachable, (unsigned long)revokedList.count, limit);
+
+    // Delete the revoked conversations and ask the peers that cannot be awakened to synchronize
+    // (from the conversation executor to release the thread that received the response).
+    if (revokedList) {
+        for (TLConversationImpl *conversationImpl in revokedList) {
+            dispatch_async(self.executorQueue, ^{
+                [self.conversationService revokeConversation:conversationImpl];
+            });
+        }
+    }
+    if (synchronizeList) {
+        for (TLConversationImpl *conversationImpl in synchronizeList) {
+            dispatch_async(self.executorQueue, ^{
+                [self.conversationService askConversationSynchronizeWithConversation:conversationImpl];
+            });
+        }
+    }
+
+    for (TLConversationImpl *conversationImpl in startList) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), self.executorQueue, ^{
+            [self.conversationService executeOperationWithConversation:conversationImpl];
+        });
+        delay += SCHEDULE_SPREAD_DELAY;
+    }
+    if (needReschedule) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (delay + DELAY_BEFORE_SCHEDULE) * NSEC_PER_MSEC), self.executorQueue, ^{
+            [self scheduleOperations];
+        });
+    }
+}
+
+/// Set the next schedule time before which the scheduler must not create outgoing P2P connections.
+/// This method must be called with the scheduler lock.  When it returns YES, the caller must
+/// call scheduleOperations after the given delay.
+///
+/// @param now the current time in ms.
+/// @param delay the delay in ms to wait before the scheduler can create outgoing P2P connections.
+/// @param extend when YES, a next schedule time which is in the future is moved if it is before
+///               the new delay.  When NO, it is kept since the scheduler will already be called.
+/// @return YES if the next schedule time was changed.
+- (BOOL)deferScheduleWithNow:(int64_t)now delay:(int64_t)delay extend:(BOOL)extend {
+    DDLogVerbose(@"%@ deferScheduleWithNow: %lld delay: %lld extend: %d", LOG_TAG, now, delay, extend);
+
+    int64_t time = now + delay;
+    if (now < self.nextScheduleTime && (!extend || time <= self.nextScheduleTime)) {
+
+        return NO;
+    }
+    self.nextScheduleTime = time;
+    return YES;
 }
 
 - (void)runJob {
@@ -930,11 +1215,9 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         // P2P connection is opened, setup the IDLE timer for the first opened connection.
         if (state == TLConversationStateOpen && !self.nextIdleCheckTime) {
             BOOL isForeground = [self.jobService isForeground];
-            self.nextIdleCheckTime = [[NSDate alloc] initWithTimeIntervalSinceNow:isForeground ? IDLE_FOREGROUND_FIRST_CHECK_DELAY : IDLE_BACKGROUND_FIRST_CHECK_DELAY];
-            if (!self.isReschedulePending) {
-                needScheduleUpdate = YES;
-                self.isReschedulePending = YES;
-            }
+            NSDate *now = [NSDate date];
+            self.nextIdleCheckTime = [[NSDate alloc] initWithTimeInterval:isForeground ? IDLE_FOREGROUND_FIRST_CHECK_DELAY : IDLE_BACKGROUND_FIRST_CHECK_DELAY sinceDate:now];
+            needScheduleUpdate = [self deferScheduleWithNow:[now timeIntervalSince1970] * 1000 delay:DELAY_BEFORE_SCHEDULE extend:YES];
         }
     }
     if (needScheduleUpdate) {
@@ -987,11 +1270,9 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
             }
         }
 
-        // Check if we must trigger the scheduler for other pending operations.
-        if (self.enable && !self.isReschedulePending && self.waitingOperations.count > 0) {
-            self.isReschedulePending = YES;
-            needReschedule = YES;
-        }
+        // The scheduler must wait before creating other outgoing P2P connections and it must then
+        // be triggered for the other pending operations.
+        needReschedule = [self deferScheduleWithNow:[[NSDate date] timeIntervalSince1970] * 1000 delay:DELAY_BEFORE_SCHEDULE extend:YES] && self.enable;
 
         // No active connection, clear immediately the idle check time to avoid a spurious schedule
         // created by scheduleOperations for the IDLE detection check.
@@ -1384,7 +1665,8 @@ static const int64_t EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
         [self.conversationId2Operations removeAllObjects];
         self.deferredOperations = nil;
         self.nextIdleCheckTime = nil;
-        self.isReschedulePending = NO;
+        self.nextScheduleTime = 0;
+        self.preparingOperations = nil;
     }
     [self updateScheduleJobWithJobId:nil];
 }

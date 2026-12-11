@@ -186,6 +186,7 @@
 		0DAB15DFED1B409AEAE61AB1 /* TLConversationServiceImpl.h in Sources */ = {isa = PBXBuildFile; fileRef = ECED85E401F41674EA6DD681 /* TLConversationServiceImpl.h */; };
 		0DAED93787288DAD824D0B9A /* TLBinaryCompactEncoder.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = B1A5466DD292D1E1ECF93F27 /* TLBinaryCompactEncoder.h */; };
 		0DBCF7E61CA1627A1BDFB550 /* TLPushGeolocationOperation.h in Sources */ = {isa = PBXBuildFile; fileRef = 862C34FC6E64CF5DFCBB30D3 /* TLPushGeolocationOperation.h */; };
+		0DBDFA4C82EFD091F5770376 /* TLSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 701F4BD29F8E6EA78E97E48F /* TLSessionPrepareIQ.h */; };
 		0DD2AD2A8D5E82ABBB8CCC11 /* TLBinaryEncoder.h in Sources */ = {isa = PBXBuildFile; fileRef = DFDFEB8E5677AD61719B625D /* TLBinaryEncoder.h */; };
 		0DD50B6933D5C5A506301CC4 /* TLOnGenerateBackupKeyIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 65CBDCA929E4862FFB7B88C1 /* TLOnGenerateBackupKeyIQ.h */; };
 		0DD78D509083684ABEDEF3B0 /* TLOnAuthRequestIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 05324131D9830BF98484E97C /* TLOnAuthRequestIQ.h */; };
@@ -281,6 +282,7 @@
 		1560EE3D7CF8582027E430C6 /* TLSecureRosterServiceImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = 0825FD75D3205A51F41810C2 /* TLSecureRosterServiceImpl.m */; };
 		156BE77BF8BB676A62DA8D8C /* TLCryptoService.h in Sources */ = {isa = PBXBuildFile; fileRef = 2EF22C7777A0096FB936EB05 /* TLCryptoService.h */; };
 		156D50CFAE66672559F91462 /* TLOnJoinGroupIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 33EF5AFFD352025CEE0B94F5 /* TLOnJoinGroupIQ.m */; };
+		159307CB39303726E90949C5 /* TLOnSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 2B90C7614AC380677E89B9E7 /* TLOnSessionPrepareIQ.m */; };
 		15A8A75D5A1594B2C48D8010 /* TLPushContactShareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 74E34AF749D64E3E9997BB09 /* TLPushContactShareIQ.h */; };
 		15C4869AB25C8623EF078068 /* TLRefreshTwincodeIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 0104F685D499857856F47667 /* TLRefreshTwincodeIQ.h */; };
 		15D669A29F08E5E265DA480B /* TLTransientObjectDescriptorImpl.h in Sources */ = {isa = PBXBuildFile; fileRef = 74E4AAA160BE650563CEEA5A /* TLTransientObjectDescriptorImpl.h */; };
@@ -456,6 +458,7 @@
 		224F3152D43A447B408515B5 /* TLPeerConnectionHandler.h in Sources */ = {isa = PBXBuildFile; fileRef = FDB011BA2B84E688A9AC414B /* TLPeerConnectionHandler.h */; };
 		2257599DE62C68E629717504 /* TLOnPushContactShareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = E023D10209CF26C68F118B61 /* TLOnPushContactShareIQ.m */; };
 		226770DDAE196954371DD51A /* TLTwinlifeImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = 0167EA10D68EAC62D20E2CE8 /* TLTwinlifeImpl.m */; };
+		2267DC8A6C920CDC9D9447BC /* TLOnSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 76AE180B5765B5F6AD08C192 /* TLOnSessionPrepareIQ.h */; };
 		226F9CDF31900077E773213A /* TLErrorIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 8EDFB5A71EAFF5B13604A9A6 /* TLErrorIQ.h */; };
 		2278B6A556F78293BA9BF513 /* TLGetTwincodeIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = A60FF2EFD033A3ABDE22B078 /* TLGetTwincodeIQ.h */; };
 		227FB0CB624D38C4BD6B833E /* TLIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = F5AF1F86CDD79647760462CF /* TLIQ.h */; };
@@ -515,6 +518,7 @@
 		275264E42371E971D41FA783 /* TLDeleteAccountIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 4B59FA0ED6C871364705C541 /* TLDeleteAccountIQ.m */; };
 		27641A7FB4D8816CF6785423 /* TLOnAuthChallengeIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 9B5EDBC1F4CC7A64C7060F81 /* TLOnAuthChallengeIQ.h */; };
 		2779CED3E413F4228269AE28 /* TLLogEventIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = E2748F38EADC7FF9F3B7BBB8 /* TLLogEventIQ.m */; };
+		27A895ED01D4EBC5FEE3DD4C /* TLOnSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 2B90C7614AC380677E89B9E7 /* TLOnSessionPrepareIQ.m */; };
 		27B390A00DBDDDBF2272C0D9 /* TLBackupService.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = C222A8D0DCD3D071662463C9 /* TLBackupService.h */; };
 		27DB59AD9AEC806F4A446C78 /* TLLeaveCallRoomIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = FE15ABD3579FB3D3F4B7D71C /* TLLeaveCallRoomIQ.h */; };
 		27E47E7D3A38C46C3ECD6A59 /* TLSecureRosterService.h in Sources */ = {isa = PBXBuildFile; fileRef = E7F4F4C8D9C3C8259227D10F /* TLSecureRosterService.h */; };
@@ -901,6 +905,7 @@
 		450B18D6C370B2DB22C5861D /* TLOnValidateConfigurationIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 46DD3275F5A4ED59A3C4B7C4 /* TLOnValidateConfigurationIQ.m */; };
 		4537804B8DA811DC465E0186 /* TLListSubscriptionPlansIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 4B47021439EE250E52FE04CD /* TLListSubscriptionPlansIQ.h */; };
 		453E5AAF01E3E8299EEE1193 /* TLCopyImageIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 4CD8BD3A52C0D84435D225F0 /* TLCopyImageIQ.m */; };
+		455DA37B2A4222BEC9E84D25 /* TLSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 3409A6E29962FEFC4711B538 /* TLSessionPrepareIQ.m */; };
 		456D04565D9C39C85C20768D /* TLGroupUpdateOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = C5E4D990CC3E9109FE4119A3 /* TLGroupUpdateOperation.m */; };
 		457ADDE68D301CCB7C2E7BAB /* TLCryptoServiceProvider.h in Sources */ = {isa = PBXBuildFile; fileRef = 6F54542D31E1781CEA6AF5F1 /* TLCryptoServiceProvider.h */; };
 		4584A559DFC391BCC48AA478 /* TLPutFileIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 5823ECB6FB76B944E2DF6FD6 /* TLPutFileIQ.m */; };
@@ -984,6 +989,7 @@
 		4B325E765050D6BC1229FCC5 /* TLOnGetSubscriptionIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = DB74FA67FC9C9BC2C387B5BF /* TLOnGetSubscriptionIQ.h */; };
 		4B34C11D0097AD5B9F5B0094 /* TLPeerCallService.h in Sources */ = {isa = PBXBuildFile; fileRef = 9CDA68C3689E3545C68832E0 /* TLPeerCallService.h */; };
 		4B3E8AC50E0459554C448F34 /* TLResult.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = F4FBBF752C92B744B16B2419 /* TLResult.h */; };
+		4B837E545932EF4F74098A17 /* TLSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 701F4BD29F8E6EA78E97E48F /* TLSessionPrepareIQ.h */; };
 		4B9A283FF2D4303E7549A53B /* TLListRosterIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 5BE0EBE0B89F44A2E3AFAF3D /* TLListRosterIQ.h */; };
 		4B9E344A7AF8CF970169E807 /* TLUUIDData.h in Sources */ = {isa = PBXBuildFile; fileRef = 9E6C7E0AD538AEF29902016C /* TLUUIDData.h */; };
 		4BC7DA4472AED2F556CDEB76 /* TLTwinlifeContext+Protected.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = 79DDF921CBE2B657666C3396 /* TLTwinlifeContext+Protected.h */; };
@@ -1069,8 +1075,10 @@
 		53B05210DE7CAFC9C4945B22 /* TLListRosterIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 32C9724B12D4683AA2C8B61B /* TLListRosterIQ.m */; };
 		53E8550D8EE0CD61F0B360D2 /* TLTwincodeInfo.m in Sources */ = {isa = PBXBuildFile; fileRef = 8345EC63E2A58717F311952F /* TLTwincodeInfo.m */; };
 		53F8EC169DE5AF276E904BBD /* TLBackupSnapshot.h in Sources */ = {isa = PBXBuildFile; fileRef = 3C29D09B4CAD3112E3EDABCB /* TLBackupSnapshot.h */; };
+		53FA274BB3A2DF91F75403A8 /* TLOnSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 2B90C7614AC380677E89B9E7 /* TLOnSessionPrepareIQ.m */; };
 		53FEE0E244E546BE63043965 /* TLRestoreRequestIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = CEFF73D6E5573D69D0A40B4F /* TLRestoreRequestIQ.m */; };
 		5409C6B4DE42FE2BCA1FF999 /* TLPushGeolocationOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = E3B5E5A08C7D8C32C8D9ECDF /* TLPushGeolocationOperation.m */; };
+		540EB7DEC52EACC07C9BCD07 /* TLOnSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 76AE180B5765B5F6AD08C192 /* TLOnSessionPrepareIQ.h */; };
 		542923CFB4EEE1E9C421DB2B /* TLInvocationIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = DFF41D4826E2F7069B19DC72 /* TLInvocationIQ.h */; };
 		5437DE76D6642D5F042BC4BF /* TLGroupConversationManager.h in Sources */ = {isa = PBXBuildFile; fileRef = C879C406C2A79F9D0BB0CEEF /* TLGroupConversationManager.h */; };
 		54411A45232318A41E7DAA85 /* TLCryptoService.h in Sources */ = {isa = PBXBuildFile; fileRef = 2EF22C7777A0096FB936EB05 /* TLCryptoService.h */; };
@@ -1231,6 +1239,7 @@
 		617DDA63D88D143280D2B335 /* TLOnTerminateAccountRestoreIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = A9BE2A15A39E8512E4C67F47 /* TLOnTerminateAccountRestoreIQ.m */; };
 		61884667DAABFEEBC3D00BEE /* TLOnGetAllTwincodesIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = C8D2DB21AC3AA46F619A8EFB /* TLOnGetAllTwincodesIQ.m */; };
 		618F921E2FC03AF87053BCB4 /* TLOnUpdateAnnotationsIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = D328589671F294798B3A71B3 /* TLOnUpdateAnnotationsIQ.m */; };
+		61B4F6B1DBD6D9EDA14BA783 /* TLSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 701F4BD29F8E6EA78E97E48F /* TLSessionPrepareIQ.h */; };
 		61D39E972F0FFA49C7455C73 /* TLUpdateGeolocationIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 2B4F4E1DE68F3FB6BA9242BD /* TLUpdateGeolocationIQ.m */; };
 		6211892853516F4BCEC110FD /* TLGroupMemberConversationImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = 6EB4462E1915C03980A0DFAE /* TLGroupMemberConversationImpl.m */; };
 		6230DC56245658113405B2DA /* TLTwincodeURI.m in Sources */ = {isa = PBXBuildFile; fileRef = 45B181E1A53B110F2E6F28B4 /* TLTwincodeURI.m */; };
@@ -1281,6 +1290,7 @@
 		65861658D2F7FBB45FE49299 /* TLGroupUpdateOperation.h in Sources */ = {isa = PBXBuildFile; fileRef = 601DF41B9AB5A7660B408EAB /* TLGroupUpdateOperation.h */; };
 		658FDE75C41E85F8ABE57ED9 /* TLBinaryEncoder.m in Sources */ = {isa = PBXBuildFile; fileRef = 622F39F76C2EDA48CD03CE6B /* TLBinaryEncoder.m */; };
 		6598D1D50D13E7CA935558E9 /* TLNotificationServiceProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 40755CCA44464137DECD8AC4 /* TLNotificationServiceProvider.m */; };
+		65C21C780B20776D6B4C786E /* TLSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 3409A6E29962FEFC4711B538 /* TLSessionPrepareIQ.m */; };
 		65CB05C6857C220EF52B3565 /* TLAccountServiceSecuredConfiguration.m in Sources */ = {isa = PBXBuildFile; fileRef = 08F4CF32BFAED0B3A0F3AFD5 /* TLAccountServiceSecuredConfiguration.m */; };
 		65D6EAF85D553E1AD1E5E701 /* TLDeviceInfo.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = 84BAF6E0E901D5DFBBF6B07D /* TLDeviceInfo.h */; };
 		65DEAE98121F29824A963BEA /* TLPushCommandOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = 0850A6DB0D3C64BD350A5C9A /* TLPushCommandOperation.m */; };
@@ -1759,6 +1769,7 @@
 		88A355B7FF75443F6D330A83 /* TLConversationServiceOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = 774B1905AE609AA126F0569E /* TLConversationServiceOperation.m */; };
 		88BC3583CD2D120F95A3B2DA /* TLCDATAData.h in Sources */ = {isa = PBXBuildFile; fileRef = 1001D1C0E2CAC9886F58C34B /* TLCDATAData.h */; };
 		88DB5396058F7C277C551644 /* TLTransientObjectDescriptorImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = D2C23367346A8FD54197C9A2 /* TLTransientObjectDescriptorImpl.m */; };
+		88E03B7848C558055F49D1C7 /* TLSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 3409A6E29962FEFC4711B538 /* TLSessionPrepareIQ.m */; };
 		88FF651F3343BFE262657572 /* TLCreateAccountIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 18EBD46C7BB28C2DE110D77B /* TLCreateAccountIQ.m */; };
 		890878A6EC94C2A244226613 /* TLDatabaseCheck.m in Sources */ = {isa = PBXBuildFile; fileRef = 4C4B66608DE048CFCF5C27E8 /* TLDatabaseCheck.m */; };
 		892A1C02BE22535FA39F7081 /* TLOnSynchronizeIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = DB5A905DD8E8F16BD01CBA2C /* TLOnSynchronizeIQ.m */; };
@@ -1836,6 +1847,7 @@
 		8DE1524D9C763BE643A7607F /* TLDeleteImageIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 448B6E8AD5A64079CB6DA0A6 /* TLDeleteImageIQ.h */; };
 		8DE1C036A7E4B110A4B2A42E /* TLOnPushObjectIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 0BF722F23B829CBED4EDE552 /* TLOnPushObjectIQ.m */; };
 		8DE35F3EE213279915459865 /* TLPeerConnectionServiceImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = A6314AC7BEF609D4EFB96357 /* TLPeerConnectionServiceImpl.m */; };
+		8E0C3896DEDA33B16D8313B4 /* TLOnSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 2B90C7614AC380677E89B9E7 /* TLOnSessionPrepareIQ.m */; };
 		8E0E3D7C15726131E7BA5C4F /* TLIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = F5AF1F86CDD79647760462CF /* TLIQ.h */; };
 		8E2092C3E32A10371099EC80 /* TLFeedbackIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = EAA9368004BC1BA69D0459A5 /* TLFeedbackIQ.h */; };
 		8E3FC3FEB4059BA8D21D8A13 /* TLResult.m in Sources */ = {isa = PBXBuildFile; fileRef = 762D568E32CCB54DD58F6730 /* TLResult.m */; };
@@ -2294,6 +2306,8 @@
 		AF0A15F2D803EDDAC0782F7F /* TLSecureRosterIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 3A33A6851FB5371EE33FF049 /* TLSecureRosterIQ.m */; };
 		AF17CBEB725979588CD233C9 /* TLSendingFileInfo.h in Sources */ = {isa = PBXBuildFile; fileRef = 304382AE0D85D6521E1DE51E /* TLSendingFileInfo.h */; };
 		AF1D57F1CA660D71CD5FBEE9 /* TLDatabaseServiceProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 5167E8C7A4A748E2ECF4ACD9 /* TLDatabaseServiceProvider.m */; };
+		AF37E464AD946E88DDC6F08D /* TLOnSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 76AE180B5765B5F6AD08C192 /* TLOnSessionPrepareIQ.h */; };
+		AF8564E0639DBB275E0F5D94 /* TLSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 701F4BD29F8E6EA78E97E48F /* TLSessionPrepareIQ.h */; };
 		AFA50A5C425D0B45EB631573 /* TLOnPushGeolocationIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 540B675AAC17F9A69AEF9838 /* TLOnPushGeolocationIQ.h */; };
 		AFD8D0A6C4009987DB867F1C /* TLBinaryErrorPacketIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = C271C870BDCF07F50DC97D3E /* TLBinaryErrorPacketIQ.m */; };
 		B00AC09B20BFB3186F3C1811 /* NSUUID+Extensions.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB03478328CD1D15A82D092 /* NSUUID+Extensions.m */; };
@@ -2325,6 +2339,7 @@
 		B232213CA9F604B6FD2D44AC /* TLOnCreateInvitationCodeIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = F3A2C7E6B0084694C9CC676D /* TLOnCreateInvitationCodeIQ.h */; };
 		B23631C2575A347F6713A08E /* TLDatabaseService.m in Sources */ = {isa = PBXBuildFile; fileRef = C7EFFB3A9F12DE6644AC1778 /* TLDatabaseService.m */; };
 		B25540D36C9501CF15A794F4 /* TLCancelFeatureIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 8A93C2451D4F0B6E5BF930CE /* TLCancelFeatureIQ.m */; };
+		B2635431E930023D836533F8 /* TLSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 701F4BD29F8E6EA78E97E48F /* TLSessionPrepareIQ.h */; };
 		B26FFB47ED7FCBE45E8C1535 /* TLGroupConversationHandler.h in Sources */ = {isa = PBXBuildFile; fileRef = 5145675F55EE81634470B20F /* TLGroupConversationHandler.h */; };
 		B27056BE89D5C15420F485AD /* TLConversationServiceProvider.h in Sources */ = {isa = PBXBuildFile; fileRef = AB8C95DA8E4FEB989BA57D45 /* TLConversationServiceProvider.h */; };
 		B272E128C6FA4B1882AA6541 /* TLImageDescriptorImpl.h in Sources */ = {isa = PBXBuildFile; fileRef = 9103A231AAC913FF3E9953C3 /* TLImageDescriptorImpl.h */; };
@@ -2657,6 +2672,7 @@
 		CA7AF0AB698E6CFB81182120 /* NSUUID+Extensions.h in Sources */ = {isa = PBXBuildFile; fileRef = EA62403AE742CEFF9FE1FDDC /* NSUUID+Extensions.h */; };
 		CA8810D1063EA391A33B03F9 /* TLOnSynchronizeIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = BB041E2FEC1E42A1F56805DA /* TLOnSynchronizeIQ.h */; };
 		CA8CDE9A76D1FF2EA867B478 /* TLConversationMigration.m in Sources */ = {isa = PBXBuildFile; fileRef = CD83164BCD609327F4468652 /* TLConversationMigration.m */; };
+		CA95C09068C2F5A8E42C699C /* TLSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 3409A6E29962FEFC4711B538 /* TLSessionPrepareIQ.m */; };
 		CAC65DACE2E7EFBE5392F838 /* TLSecureRosterService.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = E7F4F4C8D9C3C8259227D10F /* TLSecureRosterService.h */; };
 		CAD3BC0DC78F54A23A81FC02 /* TLCDATAData.m in Sources */ = {isa = PBXBuildFile; fileRef = A13F2566ABEA3709BC7D97AE /* TLCDATAData.m */; };
 		CB007A2863DCE145E6C9FE59 /* TLReceivingFileInfo.h in Sources */ = {isa = PBXBuildFile; fileRef = 7A9AA53FF38F59D13248405D /* TLReceivingFileInfo.h */; };
@@ -2809,6 +2825,7 @@
 		D6D9AE886E62A5D199D2F305 /* TLSecureRosterIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 9FB4D3BC05B445984607018D /* TLSecureRosterIQ.h */; };
 		D729412C011FC8B4909CB982 /* TLAddRosterPublicKeyIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 097DF9DCE138048D56B7A866 /* TLAddRosterPublicKeyIQ.m */; };
 		D7302FEE29E8A48226CA4A33 /* TLUpdateDescriptorTimestampOperation.h in Sources */ = {isa = PBXBuildFile; fileRef = DA630BFBCEF30E0AE70D7591 /* TLUpdateDescriptorTimestampOperation.h */; };
+		D739A0D86C4FAF3DA733B46B /* TLSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 3409A6E29962FEFC4711B538 /* TLSessionPrepareIQ.m */; };
 		D73FA431B26E5C85D1581C8E /* TLRestoreContent.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = 8A0802339AEF2BCF2FEA96B1 /* TLRestoreContent.h */; };
 		D741C0404C8AAB703B3EF627 /* TLJoinMeetingIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 4DA91E15F23E15142431F77D /* TLJoinMeetingIQ.m */; };
 		D771F30F6F41CB1E09427FF3 /* TLMemberNotificationIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 23D0EBCFD454B93586A529F7 /* TLMemberNotificationIQ.m */; };
@@ -3152,6 +3169,7 @@
 		F20583519AE2E7499229DCFF /* TLImageDescriptorImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = 55A3F01833AEB6D76449BE2F /* TLImageDescriptorImpl.m */; };
 		F20E325D22D3E8A4B1C25220 /* TLTwincodeInboundServiceImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = 7136A42818BEE94165FDDC02 /* TLTwincodeInboundServiceImpl.m */; };
 		F21F1C35512E13346C4B693E /* TLRecordData.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = BAB513CDB34F979FC3F39D8D /* TLRecordData.h */; };
+		F22ED792D0032DDE817E85AF /* TLOnSessionPrepareIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 2B90C7614AC380677E89B9E7 /* TLOnSessionPrepareIQ.m */; };
 		F23B472256FCF989489DFF9A /* TLConversationProtocol.h in Sources */ = {isa = PBXBuildFile; fileRef = AF82A0ACB5E80A774FA72A68 /* TLConversationProtocol.h */; };
 		F261C2D1BCBB780F77096E70 /* TLPeerConnectionServiceImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = A6314AC7BEF609D4EFB96357 /* TLPeerConnectionServiceImpl.m */; };
 		F28DCC5EE564BA089F97572E /* TLOnJoinMeetingIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 59AF58AE7A4500A0CCA30E80 /* TLOnJoinMeetingIQ.m */; };
@@ -3186,6 +3204,7 @@
 		F46FD156E1BD7A42CFBDB7AC /* TLFileInfo.m in Sources */ = {isa = PBXBuildFile; fileRef = D5D70A0DBC82FEE47BBCF794 /* TLFileInfo.m */; };
 		F4727A99FF007402C993B050 /* TLTwinlifeContext+Protected.h in CopyFiles */ = {isa = PBXBuildFile; fileRef = 79DDF921CBE2B657666C3396 /* TLTwinlifeContext+Protected.h */; };
 		F47F203F698AD4F972E2B180 /* TLTwincodeOutboundServiceProvider.m in Sources */ = {isa = PBXBuildFile; fileRef = 9344D13AEAA79577CF488724 /* TLTwincodeOutboundServiceProvider.m */; };
+		F4803C3E31D77E6A3FEC9EC7 /* TLOnSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 76AE180B5765B5F6AD08C192 /* TLOnSessionPrepareIQ.h */; };
 		F49D2FCE4542AC552629DB5A /* TLOnAuthChallengeIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 76D8479B5E950B90EE234DAD /* TLOnAuthChallengeIQ.m */; };
 		F4A489277864FC7E79028671 /* TLNotificationService.h in Sources */ = {isa = PBXBuildFile; fileRef = 96E8DC48FBF2565E259D3F8B /* TLNotificationService.h */; };
 		F4A5AD310BF0DC1408069190 /* TLUpdateDescriptorOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = 249DD6E3DB1B83F38E985794 /* TLUpdateDescriptorOperation.m */; };
@@ -3205,6 +3224,7 @@
 		F5ACBE811CB641523DF7E6FE /* TLJoinGroupIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 0A7DE5641C725DA414633A14 /* TLJoinGroupIQ.m */; };
 		F5BE772283B01F875030277E /* TLOnGetAllTwincodesIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 99259D74713710E4B98A4634 /* TLOnGetAllTwincodesIQ.h */; };
 		F5C3F1716FE9C165B47CA529 /* TLIQ.m in Sources */ = {isa = PBXBuildFile; fileRef = 0123B4ED5FBF08FA87EE7CF2 /* TLIQ.m */; };
+		F5FFDA7FD72773E3F33F7C85 /* TLOnSessionPrepareIQ.h in Sources */ = {isa = PBXBuildFile; fileRef = 76AE180B5765B5F6AD08C192 /* TLOnSessionPrepareIQ.h */; };
 		F6094CC2640A9D8E9D66AEE4 /* TLConnectivityServiceImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = F66E643C80625F6C5F794213 /* TLConnectivityServiceImpl.m */; };
 		F611248649BD221A472EEC11 /* TLConversationProcessor.h in Sources */ = {isa = PBXBuildFile; fileRef = B3F4239BDC252E7A6A02E826 /* TLConversationProcessor.h */; };
 		F617BAF4F71DA351DC4C50E4 /* TLTwincodeOutboundServiceImpl.m in Sources */ = {isa = PBXBuildFile; fileRef = 3ECB1B98FB24207EF9FBE4B7 /* TLTwincodeOutboundServiceImpl.m */; };
@@ -3901,6 +3921,7 @@
 		2A2259CCDC888394BF3B3496 /* TLPushObjectOperation.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLPushObjectOperation.h; sourceTree = "<group>"; };
 		2A492EEE2CDF94025156FE56 /* TLPeerConnection.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLPeerConnection.m; sourceTree = "<group>"; };
 		2B4F4E1DE68F3FB6BA9242BD /* TLUpdateGeolocationIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLUpdateGeolocationIQ.m; sourceTree = "<group>"; };
+		2B90C7614AC380677E89B9E7 /* TLOnSessionPrepareIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLOnSessionPrepareIQ.m; sourceTree = "<group>"; };
 		2B921C3B77CC68271CCF2D47 /* TLPeerConnectionObserver.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLPeerConnectionObserver.m; sourceTree = "<group>"; };
 		2BED22AC3201D020DE1CFEFD /* TLAccountIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLAccountIQ.h; sourceTree = "<group>"; };
 		2C0463F43EE0260868FA7270 /* TLOnGetTwincodeIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLOnGetTwincodeIQ.h; sourceTree = "<group>"; };
@@ -3925,6 +3946,7 @@
 		32C9724B12D4683AA2C8B61B /* TLListRosterIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLListRosterIQ.m; sourceTree = "<group>"; };
 		33EF5AFFD352025CEE0B94F5 /* TLOnJoinGroupIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLOnJoinGroupIQ.m; sourceTree = "<group>"; };
 		33F33D5565E7921540A24BB0 /* TLArrayData.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLArrayData.m; sourceTree = "<group>"; };
+		3409A6E29962FEFC4711B538 /* TLSessionPrepareIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLSessionPrepareIQ.m; sourceTree = "<group>"; };
 		3464BB20DE5772D71F941702 /* TLFilter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLFilter.h; sourceTree = "<group>"; };
 		34690C770FF42D18F1CA832F /* TLPeerCallServiceImpl.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLPeerCallServiceImpl.m; sourceTree = "<group>"; };
 		350D87BC65CE5F843C5A62D9 /* TLTwincodeOutboundHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLTwincodeOutboundHandler.m; sourceTree = "<group>"; };
@@ -4077,6 +4099,7 @@
 		6EB4462E1915C03980A0DFAE /* TLGroupMemberConversationImpl.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLGroupMemberConversationImpl.m; sourceTree = "<group>"; };
 		6F54542D31E1781CEA6AF5F1 /* TLCryptoServiceProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLCryptoServiceProvider.h; sourceTree = "<group>"; };
 		6FB29B45C392771795F8830A /* TLQueryStatsIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLQueryStatsIQ.h; sourceTree = "<group>"; };
+		701F4BD29F8E6EA78E97E48F /* TLSessionPrepareIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLSessionPrepareIQ.h; sourceTree = "<group>"; };
 		706AF9BAC0480E86F7A026FB /* TLOnValidateConfigurationIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLOnValidateConfigurationIQ.h; sourceTree = "<group>"; };
 		7136A42818BEE94165FDDC02 /* TLTwincodeInboundServiceImpl.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLTwincodeInboundServiceImpl.m; sourceTree = "<group>"; };
 		714CEE749ECA1A2DE56FC661 /* TLPushContactShareIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLPushContactShareIQ.m; sourceTree = "<group>"; };
@@ -4095,6 +4118,7 @@
 		75C80E44915E4074D0F4B4B2 /* TLCryptoServiceImpl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLCryptoServiceImpl.h; sourceTree = "<group>"; };
 		762D568E32CCB54DD58F6730 /* TLResult.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLResult.m; sourceTree = "<group>"; };
 		76AD1E44642A13FD2C2EFD35 /* TLOnCreateAccountIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLOnCreateAccountIQ.h; sourceTree = "<group>"; };
+		76AE180B5765B5F6AD08C192 /* TLOnSessionPrepareIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLOnSessionPrepareIQ.h; sourceTree = "<group>"; };
 		76D8479B5E950B90EE234DAD /* TLOnAuthChallengeIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLOnAuthChallengeIQ.m; sourceTree = "<group>"; };
 		774B1905AE609AA126F0569E /* TLConversationServiceOperation.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLConversationServiceOperation.m; sourceTree = "<group>"; };
 		77680B40F316AD768F1466FB /* TLOnGenerateBackupKeyIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLOnGenerateBackupKeyIQ.m; sourceTree = "<group>"; };
@@ -4405,7 +4429,7 @@
 		FEE5FA46857550006D059863 /* TLOnListFilesIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLOnListFilesIQ.m; sourceTree = "<group>"; };
 		FF3C973C9E73CAAEFDAAFEAF /* TLSessionPingIQ.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TLSessionPingIQ.h; sourceTree = "<group>"; };
 		FF5067985D78E2B6C0FF9C6C /* TLOnQueryStatsIQ.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TLOnQueryStatsIQ.m; sourceTree = "<group>"; };
-		"TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Twinlife.xcconfig; sourceTree = "<group>"; };
+		"TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Twinlife.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -4639,6 +4663,8 @@
 				683E30393511A17EF579880F /* TLOnJoinCallRoomIQ.m */,
 				65ABFCAE9DAE1FC6605952D3 /* TLOnJoinMeetingIQ.h */,
 				59AF58AE7A4500A0CCA30E80 /* TLOnJoinMeetingIQ.m */,
+				76AE180B5765B5F6AD08C192 /* TLOnSessionPrepareIQ.h */,
+				2B90C7614AC380677E89B9E7 /* TLOnSessionPrepareIQ.m */,
 				7356E558DAC1F0530BCEBECA /* TLPeerCallServiceImpl.h */,
 				34690C770FF42D18F1CA832F /* TLPeerCallServiceImpl.m */,
 				DA05BA9750368FA73922463E /* TLSessionAcceptIQ.h */,
@@ -4647,6 +4673,8 @@
 				A9D6F6277ED0108B08850BE2 /* TLSessionInitiateIQ.m */,
 				FF3C973C9E73CAAEFDAAFEAF /* TLSessionPingIQ.h */,
 				E4AACC7A18E8105CFB3E0B56 /* TLSessionPingIQ.m */,
+				701F4BD29F8E6EA78E97E48F /* TLSessionPrepareIQ.h */,
+				3409A6E29962FEFC4711B538 /* TLSessionPrepareIQ.m */,
 				94A86A870DDA161D40886D27 /* TLSessionTerminateIQ.h */,
 				5B4805EB0AC592A4FC1E2259 /* TLSessionTerminateIQ.m */,
 				80B104965A5A0A762B90CB0C /* TLSessionUpdateIQ.h */,
@@ -5244,10 +5272,10 @@
 			path = backup;
 			sourceTree = "<group>";
 		};
-		"TEMP_627CF27A-ECEE-4A90-AA9A-108B076E9FE9" /* TwinlifeFramework */ = {
+		"TEMP_114A37A9-3B54-47C1-A968-1341D185F783" /* TwinlifeFramework */ = {
 			isa = PBXGroup;
 			children = (
-				"TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */,
+				"TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */,
 			);
 			path = TwinlifeFramework;
 			sourceTree = "<group>";
@@ -5769,6 +5797,8 @@
 				5A6A8A48520AA6ED73D42B22 /* TLOnRefreshTwincodeIQ.m in Sources */,
 				F1356355DA03AED62D4486D2 /* TLOnResetConversationIQ.h in Sources */,
 				8B6BA2767EF1BC377A6F5A87 /* TLOnResetConversationIQ.m in Sources */,
+				AF37E464AD946E88DDC6F08D /* TLOnSessionPrepareIQ.h in Sources */,
+				53FA274BB3A2DF91F75403A8 /* TLOnSessionPrepareIQ.m in Sources */,
 				D2FFA3EF1CF67DD5C142F50B /* TLOnSubscribeFeatureIQ.h in Sources */,
 				CA6D0724C5AC5BE4F5B53523 /* TLOnSubscribeFeatureIQ.m in Sources */,
 				00FE305252636B27EB3F15D3 /* TLOnSynchronizeIQ.h in Sources */,
@@ -5905,6 +5935,8 @@
 				423C3701B91FD7D296FC1AE6 /* TLSessionInitiateIQ.m in Sources */,
 				0D38E9397726C2C9050D6FBC /* TLSessionPingIQ.h in Sources */,
 				F13CD9E410E9782A5FDF43A0 /* TLSessionPingIQ.m in Sources */,
+				4B837E545932EF4F74098A17 /* TLSessionPrepareIQ.h in Sources */,
+				CA95C09068C2F5A8E42C699C /* TLSessionPrepareIQ.m in Sources */,
 				641423C6347D836407789B26 /* TLSessionSecretKeyPair.h in Sources */,
 				3B5D4C9137FF6FB09ABC81AB /* TLSessionSecretKeyPair.m in Sources */,
 				6AF2B685FFCDD73A81D154CB /* TLSessionTerminateIQ.h in Sources */,
@@ -6367,6 +6399,8 @@
 				E17FD17975A3BDACECC2A43C /* TLOnRefreshTwincodeIQ.m in Sources */,
 				2CD6DEC796012B584C5C43A1 /* TLOnResetConversationIQ.h in Sources */,
 				2BBD3C4D10367D166B741D0E /* TLOnResetConversationIQ.m in Sources */,
+				540EB7DEC52EACC07C9BCD07 /* TLOnSessionPrepareIQ.h in Sources */,
+				F22ED792D0032DDE817E85AF /* TLOnSessionPrepareIQ.m in Sources */,
 				DB6EC25A0935870BF8CA6B5C /* TLOnSubscribeFeatureIQ.h in Sources */,
 				5B9A9576D127576563172FE9 /* TLOnSubscribeFeatureIQ.m in Sources */,
 				A842C107BAC67A9706A82A70 /* TLOnSynchronizeIQ.h in Sources */,
@@ -6503,6 +6537,8 @@
 				3D7BAECD8173A680560C0775 /* TLSessionInitiateIQ.m in Sources */,
 				B517000BAB7A53E7D4A5EF90 /* TLSessionPingIQ.h in Sources */,
 				43A0633C2FD05D5591F0D1F8 /* TLSessionPingIQ.m in Sources */,
+				0DBDFA4C82EFD091F5770376 /* TLSessionPrepareIQ.h in Sources */,
+				65C21C780B20776D6B4C786E /* TLSessionPrepareIQ.m in Sources */,
 				3C8C58BEAD2D76F09B2DDD31 /* TLSessionSecretKeyPair.h in Sources */,
 				D9ECD3B383B41D2BC828C614 /* TLSessionSecretKeyPair.m in Sources */,
 				7B30FAC15A7F80F84BE03107 /* TLSessionTerminateIQ.h in Sources */,
@@ -6965,6 +7001,8 @@
 				8DCBDC88680946A15E2755EE /* TLOnRefreshTwincodeIQ.m in Sources */,
 				6634DED4CB69D210B71B5C3F /* TLOnResetConversationIQ.h in Sources */,
 				7A190351FBAC6F72D19422B6 /* TLOnResetConversationIQ.m in Sources */,
+				F5FFDA7FD72773E3F33F7C85 /* TLOnSessionPrepareIQ.h in Sources */,
+				27A895ED01D4EBC5FEE3DD4C /* TLOnSessionPrepareIQ.m in Sources */,
 				FCFCA628D877AB957C3D4BAA /* TLOnSubscribeFeatureIQ.h in Sources */,
 				18B6A8524AB287A97EFE37E6 /* TLOnSubscribeFeatureIQ.m in Sources */,
 				CA8810D1063EA391A33B03F9 /* TLOnSynchronizeIQ.h in Sources */,
@@ -7101,6 +7139,8 @@
 				6B01EB63A691FAAE4F254D75 /* TLSessionInitiateIQ.m in Sources */,
 				6680AEE895986C57D6153B10 /* TLSessionPingIQ.h in Sources */,
 				6F93306C3E387CB72D620F64 /* TLSessionPingIQ.m in Sources */,
+				AF8564E0639DBB275E0F5D94 /* TLSessionPrepareIQ.h in Sources */,
+				D739A0D86C4FAF3DA733B46B /* TLSessionPrepareIQ.m in Sources */,
 				1F86F3077A4E090121C017C9 /* TLSessionSecretKeyPair.h in Sources */,
 				87FABDDC577C2C33C56CA912 /* TLSessionSecretKeyPair.m in Sources */,
 				DD8C4244572F73A1433E999C /* TLSessionTerminateIQ.h in Sources */,
@@ -7563,6 +7603,8 @@
 				F9B74E2C177FA2FBFC5998AB /* TLOnRefreshTwincodeIQ.m in Sources */,
 				B289E1E376AD8074F4329781 /* TLOnResetConversationIQ.h in Sources */,
 				829EA88F105067D63587675B /* TLOnResetConversationIQ.m in Sources */,
+				F4803C3E31D77E6A3FEC9EC7 /* TLOnSessionPrepareIQ.h in Sources */,
+				8E0C3896DEDA33B16D8313B4 /* TLOnSessionPrepareIQ.m in Sources */,
 				136C59D5153A4C9B4BECCDBE /* TLOnSubscribeFeatureIQ.h in Sources */,
 				309E3A96FDFC84F6B53BB76F /* TLOnSubscribeFeatureIQ.m in Sources */,
 				FA44FCC692CA527C164962AD /* TLOnSynchronizeIQ.h in Sources */,
@@ -7699,6 +7741,8 @@
 				57D0EA5282B2954C2512966E /* TLSessionInitiateIQ.m in Sources */,
 				71CE232CD55454B25E93F378 /* TLSessionPingIQ.h in Sources */,
 				A27E18FF15EDA393F997574B /* TLSessionPingIQ.m in Sources */,
+				B2635431E930023D836533F8 /* TLSessionPrepareIQ.h in Sources */,
+				455DA37B2A4222BEC9E84D25 /* TLSessionPrepareIQ.m in Sources */,
 				CB03DC59CF32DEF7AE95F628 /* TLSessionSecretKeyPair.h in Sources */,
 				1CC80D1DD9AAA32CA67414A8 /* TLSessionSecretKeyPair.m in Sources */,
 				B798178A221E95D49E4AED01 /* TLSessionTerminateIQ.h in Sources */,
@@ -8161,6 +8205,8 @@
 				E0E529119035E1C10E654876 /* TLOnRefreshTwincodeIQ.m in Sources */,
 				87A93AE793D2D5F097F9677E /* TLOnResetConversationIQ.h in Sources */,
 				1C1261AB18A72D84A3FC7CBF /* TLOnResetConversationIQ.m in Sources */,
+				2267DC8A6C920CDC9D9447BC /* TLOnSessionPrepareIQ.h in Sources */,
+				159307CB39303726E90949C5 /* TLOnSessionPrepareIQ.m in Sources */,
 				7AE31E091524F96BF4B6D59B /* TLOnSubscribeFeatureIQ.h in Sources */,
 				A117A72D5B56B78AAFC8D758 /* TLOnSubscribeFeatureIQ.m in Sources */,
 				96ABA414EE0D7D18B51788EA /* TLOnSynchronizeIQ.h in Sources */,
@@ -8297,6 +8343,8 @@
 				BC61ABA5E1CF3F028930C0BC /* TLSessionInitiateIQ.m in Sources */,
 				26BF163E1CE8A0A9714698A3 /* TLSessionPingIQ.h in Sources */,
 				252D683687DDE5781DB85E11 /* TLSessionPingIQ.m in Sources */,
+				61B4F6B1DBD6D9EDA14BA783 /* TLSessionPrepareIQ.h in Sources */,
+				88E03B7848C558055F49D1C7 /* TLSessionPrepareIQ.m in Sources */,
 				30E4980B0A59B6D34532A7A4 /* TLSessionSecretKeyPair.h in Sources */,
 				C8D0FE900F8368FDF78BD526 /* TLSessionSecretKeyPair.m in Sources */,
 				1204602EF376348C561DBA98 /* TLSessionTerminateIQ.h in Sources */,
@@ -8439,7 +8487,7 @@
 /* Begin XCBuildConfiguration section */
 		165393864687C75C9EA3D229 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -8468,7 +8516,7 @@
 		};
 		355704F713DEC692E36D4329 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_NS_ASSERTIONS = YES;
@@ -8498,7 +8546,7 @@
 		};
 		392C6B841884A88B1B65D637 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_NS_ASSERTIONS = YES;
@@ -8528,7 +8576,7 @@
 		};
 		599851F25E2423F9490330D6 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -8620,7 +8668,7 @@
 		};
 		7DD325B7487F690D7306315D /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = V67CQ37J89;
 				ENABLE_NS_ASSERTIONS = YES;
@@ -8650,7 +8698,7 @@
 		};
 		8DEDFDC845336E7DC2BADF41 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = V67CQ37J89;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -8679,7 +8727,7 @@
 		};
 		9CBE244620269A9599AAB304 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_NS_ASSERTIONS = YES;
@@ -8709,7 +8757,7 @@
 		};
 		BBD21913F010AB7CDE6DAE36 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -8794,7 +8842,7 @@
 		};
 		C3D029177DCAD1AD286BCC3A /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -8823,7 +8871,7 @@
 		};
 		FD1187E5BAF6DAF3F422C3F4 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_D93385A9-8B19-453C-B2AC-0F8F475ACFC6" /* Twinlife.xcconfig */;
+			baseConfigurationReference = "TEMP_F1EAD1A2-7904-4031-9E29-5C8B522FBA95" /* Twinlife.xcconfig */;
 			buildSettings = {
 				DEVELOPMENT_TEAM = MU7KFWAKY9;
 				ENABLE_NS_ASSERTIONS = YES;

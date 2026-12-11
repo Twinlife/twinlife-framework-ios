@@ -14,6 +14,8 @@
 #import "TLSessionAcceptIQ.h"
 #import "TLSessionUpdateIQ.h"
 #import "TLSessionPingIQ.h"
+#import "TLSessionPrepareIQ.h"
+#import "TLOnSessionPrepareIQ.h"
 #import "TLTransportInfoIQ.h"
 #import "TLCreateCallRoomIQ.h"
 #import "TLOnCreateCallRoomIQ.h"
@@ -51,6 +53,7 @@
 #define SESSION_PING_SCHEMA_ID           @"f2cb4a52-7928-42cb-8439-248388b9a4c7"
 #define SESSION_TERMINATE_SCHEMA_ID      @"342d4d82-d91f-437b-bcf2-a2051bd94ac1"
 #define DEVICE_RINGING_SCHEMA_ID         @"acd63138-bec7-402d-86d3-b82707d8b40c"
+#define SESSION_PREPARE_SCHEMA_ID        @"28bb4e40-598e-4e63-8857-1bf365df9f69"
 
 #define ON_SESSION_INITIATE_SCHEMA_ID    @"34469234-0f9b-48ea-88b1-f353808b6492"
 #define ON_SESSION_ACCEPT_SCHEMA_ID      @"39b4838a-857c-4d03-9a63-c226fab2cd01"
@@ -58,6 +61,7 @@
 #define ON_TRANSPORT_INFO_SCHEMA_ID      @"edf481e9-d584-4366-8c32-997cb33cf2c1"
 #define ON_SESSION_PING_SCHEMA_ID        @"6825a073-b8f0-469e-b283-16fb4d3d0f80"
 #define ON_SESSION_TERMINATE_SCHEMA_ID   @"d9585220-4c8f-4a24-8e71-d7f81a4abe37"
+#define ON_SESSION_PREPARE_SCHEMA_ID     @"9b13c5cb-077f-4d99-a402-fac8751d78c9"
 
 #define DEFAULT_EXPIRATION_TIMEOUT (30 * 1000L)
 
@@ -67,7 +71,7 @@ static const int ddLogLevel = DDLogLevelVerbose;
 static const int ddLogLevel = DDLogLevelWarning;
 #endif
 
-#define PEER_CALL_SERVICE_VERSION @"1.6.1"
+#define PEER_CALL_SERVICE_VERSION @"1.7.1"
 
 static TLBinaryPacketIQSerializer *IQ_CREATE_CALL_ROOM_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_CREATE_CALL_ROOM_SERIALIZER = nil;
@@ -90,6 +94,7 @@ static TLBinaryPacketIQSerializer *IQ_TRANSPORT_INFO_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_SESSION_PING_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_SESSION_TERMINATE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_DEVICE_RINGING_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_SESSION_PREPARE_SERIALIZER = nil;
 
 static TLBinaryPacketIQSerializer *IQ_ON_SESSION_INITIATE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_SESSION_ACCEPT_SERIALIZER = nil;
@@ -97,6 +102,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_UPDATE_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_TRANSPORT_INFO_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_SESSION_PING_SERIALIZER = nil;
 static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
+static TLBinaryPacketIQSerializer *IQ_ON_SESSION_PREPARE_SERIALIZER = nil;
 
 //
 // Implementation: TLPeerCallMemberInfo
@@ -138,6 +144,50 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     NSMutableString* string = [NSMutableString stringWithCapacity:1024];
     [string appendFormat:@"TLPeerCallMemberInfo: %@ sessionId: %@ status: %u", self.memberId, self.p2pSessionId, self.status];
     return string;
+}
+
+@end
+
+//
+// Implementation: TLSessionTarget
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLSessionTarget"
+
+@implementation TLSessionTarget
+
+- (nonnull instancetype)initWithTwincodeOutboundId:(nonnull NSUUID *)twincodeOutboundId peerTwincodeOutboundId:(nonnull NSUUID *)peerTwincodeOutboundId {
+    DDLogVerbose(@"%@ initWithTwincodeOutboundId: %@ peerTwincodeOutboundId: %@", LOG_TAG, twincodeOutboundId, peerTwincodeOutboundId);
+
+    self = [super init];
+    if (self) {
+        _twincodeOutboundId = twincodeOutboundId;
+        _peerTwincodeOutboundId = peerTwincodeOutboundId;
+    }
+    return self;
+}
+
+@end
+
+//
+// Implementation: TLSessionPriority
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLSessionPriority"
+
+@implementation TLSessionPriority
+
+- (nonnull instancetype)initWithPeerTwincodeOutboundId:(nonnull NSUUID *)peerTwincodeOutboundId priority:(int)priority {
+    DDLogVerbose(@"%@ initWithPeerTwincodeOutboundId: %@ priority: %d", LOG_TAG, peerTwincodeOutboundId, priority);
+
+    self = [super init];
+    if (self) {
+        _peerTwincodeOutboundId = peerTwincodeOutboundId;
+        _priority = priority;
+    }
+    return self;
 }
 
 @end
@@ -230,6 +280,26 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
 @end
 
 //
+// Implementation: TLSessionPreparePendingRequest ()
+//
+
+#undef LOG_TAG
+#define LOG_TAG @"TLSessionPreparePendingRequest"
+
+@implementation TLSessionPreparePendingRequest
+
+-(nonnull instancetype)initWithBlock:(nonnull TLSessionPrepareConsumer)block {
+
+    self = [super init];
+    if (self) {
+        _consumer = block;
+    }
+    return self;
+}
+
+@end
+
+//
 // Implementation: TLPeerCallService
 //
 
@@ -260,6 +330,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     IQ_SESSION_PING_SERIALIZER = [[TLSessionPingIQSerializer alloc] initWithSchema:SESSION_PING_SCHEMA_ID schemaVersion:1];
     IQ_SESSION_TERMINATE_SERIALIZER = [[TLSessionTerminateIQSerializer alloc] initWithSchema:SESSION_TERMINATE_SCHEMA_ID schemaVersion:1];
     IQ_DEVICE_RINGING_SERIALIZER = [[TLDeviceRingingIQSerializer alloc] initWithSchema:DEVICE_RINGING_SCHEMA_ID schemaVersion:1];
+    IQ_SESSION_PREPARE_SERIALIZER = [[TLSessionPrepareIQSerializer alloc] initWithSchema:SESSION_PREPARE_SCHEMA_ID schemaVersion:1];
 
     IQ_ON_SESSION_INITIATE_SERIALIZER = [[TLBinaryErrorPacketIQSerializer alloc] initWithSchema:ON_SESSION_INITIATE_SCHEMA_ID schemaVersion:1];
     IQ_ON_SESSION_ACCEPT_SERIALIZER = [[TLBinaryErrorPacketIQSerializer alloc] initWithSchema:ON_SESSION_ACCEPT_SCHEMA_ID schemaVersion:1];
@@ -267,6 +338,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     IQ_ON_TRANSPORT_INFO_SERIALIZER = [[TLBinaryErrorPacketIQSerializer alloc] initWithSchema:ON_TRANSPORT_INFO_SCHEMA_ID schemaVersion:1];
     IQ_ON_SESSION_PING_SERIALIZER = [[TLBinaryErrorPacketIQSerializer alloc] initWithSchema:ON_SESSION_PING_SCHEMA_ID schemaVersion:1];
     IQ_ON_SESSION_TERMINATE_SERIALIZER = [[TLBinaryPacketIQSerializer alloc] initWithSchema:ON_SESSION_TERMINATE_SCHEMA_ID schemaVersion:1];
+    IQ_ON_SESSION_PREPARE_SERIALIZER = [[TLOnSessionPrepareIQSerializer alloc] initWithSchema:ON_SESSION_PREPARE_SCHEMA_ID schemaVersion:1];
 
 }
 
@@ -386,6 +458,9 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     }];
     [twinlife addPacketListener:IQ_ON_SESSION_TERMINATE_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
         [self onAckPacketWithIQ:iq];
+    }];
+    [twinlife addPacketListener:IQ_ON_SESSION_PREPARE_SERIALIZER listener:^(TLBinaryPacketIQ * iq) {
+        [self onSessionPrepareWithIQ:iq];
     }];
 
     return self;
@@ -526,6 +601,25 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
             });
         }
     }
+}
+
+/// Ask the server whether a P2P connection can be made for each session target.  The server checks
+/// each twincode and returns the list of peer twincodes with a priority (see TLOnSessionPrepareIQ).
+///
+/// @param targets the list of session targets composed of the identity twincode and the peer twincode.
+/// @param block the completion handler executed when the server sends us its response, it receives
+///              the list of peer twincodes with their priority.
+- (void)sessionPrepareWithTargets:(nonnull NSArray<TLSessionTarget *> *)targets withBlock:(nonnull void (^)(TLBaseServiceErrorCode errorCode, NSArray<TLSessionPriority *> *_Nullable priorities))block {
+    DDLogVerbose(@"%@ sessionPrepareWithTargets: %lu", LOG_TAG, (unsigned long)targets.count);
+
+    int64_t requestId = [TLTwinlife newRequestId];
+    TLSessionPrepareIQ *sessionPrepareIQ = [[TLSessionPrepareIQ alloc] initWithSerializer:IQ_SESSION_PREPARE_SERIALIZER requestId:requestId targets:targets];
+
+    TLSessionPreparePendingRequest *pendingRequest = [[TLSessionPreparePendingRequest alloc] initWithBlock:block];
+    @synchronized (self) {
+        self.pendingRequests[[NSNumber numberWithLongLong:requestId]] = pendingRequest;
+    }
+    [self sendBinaryIQ:sessionPrepareIQ factory:self.serializerFactory timeout:DEFAULT_REQUEST_TIMEOUT];
 }
 
 /// Send the session-initiate to start a P2P connection with the peer.
@@ -1027,6 +1121,36 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
     sessionPendingRequest.consumer(errorIQ.errorCode, requestId);
 }
 
+/// Response received after the SessionPrepare operation.
+///
+/// @param iq the OnSessionPrepareIQ response.
+- (void)onSessionPrepareWithIQ:(nonnull TLBinaryPacketIQ *)iq {
+    DDLogVerbose(@"%@ onSessionPrepareWithIQ: %@", LOG_TAG, iq);
+
+    if (![iq isKindOfClass:[TLOnSessionPrepareIQ class]]) {
+        return;
+    }
+
+    [self receivedBinaryIQ:iq];
+
+    // Get the pending request or terminate.
+    NSNumber *requestId = [NSNumber numberWithLongLong:iq.requestId];
+    TLPendingRequest *request;
+    @synchronized (self) {
+        request = self.pendingRequests[requestId];
+        if (request) {
+            [self.pendingRequests removeObjectForKey:requestId];
+        }
+    }
+    if (![request isKindOfClass:[TLSessionPreparePendingRequest class]]) {
+        return;
+    }
+
+    TLOnSessionPrepareIQ *onSessionPrepareIQ = (TLOnSessionPrepareIQ *)iq;
+    TLSessionPreparePendingRequest *sessionPreparePendingRequest = (TLSessionPreparePendingRequest *)request;
+    sessionPreparePendingRequest.consumer(TLBaseServiceErrorCodeSuccess, onSessionPrepareIQ.priorities);
+}
+
 /// Message received when a peer wants to setup a new P2P session.
 ///
 /// @param iq SessionInitiateIQ request.
@@ -1197,6 +1321,10 @@ static TLBinaryPacketIQSerializer *IQ_ON_SESSION_TERMINATE_SERIALIZER = nil;
         [self.pendingRequests removeObjectForKey:lRequestId];
     }
 
+    if ([request isKindOfClass:[TLSessionPreparePendingRequest class]]) {
+        TLSessionPreparePendingRequest *sessionPreparePendingRequest = (TLSessionPreparePendingRequest *)request;
+        sessionPreparePendingRequest.consumer(errorPacketIQ.errorCode, nil);
+    }
 }
 
 @end

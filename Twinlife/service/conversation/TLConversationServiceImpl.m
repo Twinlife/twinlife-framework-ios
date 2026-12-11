@@ -4331,15 +4331,7 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     // This peer has gone or was revoked, there is no need to try again nor to keep the conversation.
     // Inform the upper layer so that the conversation is cleaned.
     if (terminateReason == TLPeerConnectionServiceTerminateReasonRevoked) {
-        [self deleteConversation:conversationImpl];
-        for (id delegate in self.delegates) {
-            if ([delegate respondsToSelector:@selector(onRevokedWithConversation:)]) {
-                id<TLConversationServiceDelegate> lDelegate = delegate;
-                dispatch_async([self.twinlife twinlifeQueue], ^{
-                    [lDelegate onRevokedWithConversation:conversationImpl];
-                });
-            }
-        }
+        [self revokeConversation:conversationImpl];
         return;
     }
     [conversationImpl nextDelayWithTerminateReason:terminateReason];
@@ -4611,6 +4603,20 @@ TL_CREATE_ASSERT_POINT(SIGNATURE, 109)
     [self.serviceProvider deleteConversationWithConversation:conversationImpl];
     [self deleteFilesWithConversation:conversationImpl];
     // @todo: we should notify here that a conversation was removed.
+}
+
+- (void)revokeConversation:(nonnull TLConversationImpl *)conversationImpl {
+    DDLogVerbose(@"%@ revokeConversation: %@", LOG_TAG, conversationImpl);
+
+    [self deleteConversation:conversationImpl];
+    for (id delegate in self.delegates) {
+        if ([delegate respondsToSelector:@selector(onRevokedWithConversation:)]) {
+            id<TLConversationServiceDelegate> lDelegate = delegate;
+            dispatch_async([self.twinlife twinlifeQueue], ^{
+                [lDelegate onRevokedWithConversation:conversationImpl];
+            });
+        }
+    }
 }
 
 - (nonnull TLSerializerFactory *)serializerFactory {

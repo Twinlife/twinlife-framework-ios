@@ -68,7 +68,11 @@ typedef enum {
     TLPeerConnectionServiceTerminateReasonNoPrivateKey,
     TLPeerConnectionServiceTerminateReasonNoSecretKey,
     TLPeerConnectionServiceTerminateReasonDecryptError,
-    TLPeerConnectionServiceTerminateReasonEncryptError
+    TLPeerConnectionServiceTerminateReasonEncryptError,
+
+    // Special terminate when the session-initiate returned QUEUED_NO_WAKEUP.
+    // The WebRTC connection is canceled.
+    TLPeerConnectionServiceTerminateReasonNoWakeup
 } TLPeerConnectionServiceTerminateReason;
 
 typedef enum {
