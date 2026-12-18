@@ -110,4 +110,12 @@ typedef enum {
 /// When the network lock is not needed anymore, its `release` operation must be called.
 - (nonnull TLNetworkLock *)allocateNetworkLock;
 
+/// Suspend immediately the Twinlife service and block the current thread until the server connection lock
+/// is released and the database is closed (at most 2 seconds: 1 second to wait for a start in progress and
+/// 1 second to suspend).  It must not be called from the Twinlife queue.  It must be used when iOS is about to suspend
+/// the process and we cannot wait for the normal suspend, for example when a notification service extension
+/// has to call its last content handler (otherwise iOS kills the process with 0xdead10cc).
+/// Nothing is done when the Twinlife service is not started.
+- (void)emergencySuspend;
+
 @end

@@ -30,6 +30,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define DISCONNECT_DELAY           0.4 // s Delay after calling disconnect to really suspend (400ms).
 #define RESUME_DELAY               3.0 // s Delay to avoid scheduling jobs during suspension (see setScheduleTimerWithJob).
 #define EMERGENCY_SUSPEND_DELAY   (SUSPEND_DELAY + DISCONNECT_DELAY + 0.1) // Should not exceed 1s
+#define EMERGENCY_START_DELAY      1.0 // s Max delay to wait for a start in progress before the emergency suspend.
 
 //
 // Application switch from Foreground to Background:
@@ -1211,6 +1212,29 @@ static const int ddLogLevel = DDLogLevelWarning;
             [suspendJob terminate];
         }
     }
+}
+
+- (void)emergencySuspend {
+    DDLogWarn(@"%@ emergencySuspend twinlifeStatus: %d", LOG_TAG, [self.twinlife status]);
+
+    // The start is executed asynchronously from the Twinlife queue and the database is closed from that queue after
+    // the status is changed to suspended: wait for them to complete, otherwise the status below is not reliable.
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    dispatch_async([self.twinlife twinlifeQueue], ^{
+        dispatch_semaphore_signal(semaphore);
+    });
+    if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(EMERGENCY_START_DELAY * NSEC_PER_SEC))) != 0) {
+        DDLogError(@"%@ emergencySuspend: timeout while waiting for the Twinlife queue", LOG_TAG);
+    }
+
+    // When Twinlife is suspended, the connection lock is released and the database is closed: nothing to do.
+    // When it is suspending, we must still wait for the suspension to complete.
+    TLTwinlifeStatus status = [self.twinlife status];
+    if (status != TLTwinlifeStatusStarted && status != TLTwinlifeStatusSuspending) {
+        return;
+    }
+
+    [self emergencySuspendWithJob:nil];
 }
 
 - (void)scheduleJobs {

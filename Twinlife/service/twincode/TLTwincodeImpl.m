@@ -22,7 +22,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 #endif
 
 //
-// Interface: TLImageControlPoint ()
+// Interface: TLTwincodeAssertPoint ()
 //
 
 @implementation TLTwincodeAssertPoint
@@ -83,30 +83,35 @@ static NSUUID* NOT_DEFINED_UUID;
 - (nonnull NSArray<TLAttributeNameValue *> *)getAttributes {
     DDLogVerbose(@"%@ getAttributes", LOG_TAG);
 
-    return self.attributes ? self.attributes : [NSArray array];
+    @synchronized (self) {
+        return self.attributes ? [NSArray arrayWithArray:self.attributes] : [NSArray array];
+    }
 }
 
 - (nullable id)getAttributeWithName:(nonnull NSString *)name {
     DDLogVerbose(@"%@ getAttributeWithName: %@", LOG_TAG, name);
     
-    for (TLAttributeNameValue* attribute in self.attributes) {
-        if ([attribute.name isEqualToString:name]) {
-            return attribute.value;
+    // Be careful that the list of attributes can be updated by another thread (see importWithAttributes).
+    @synchronized (self) {
+        for (TLAttributeNameValue* attribute in self.attributes) {
+            if ([attribute.name isEqualToString:name]) {
+                return attribute.value;
+            }
         }
     }
-    
     return nil;
 }
 
 - (BOOL)hasAttributeWithName:(nonnull NSString *)name {
     DDLogVerbose(@"%@ hasAttributeWithName: %@", LOG_TAG, name);
     
-    for (TLAttributeNameValue* attribute in self.attributes) {
-        if ([attribute.name isEqualToString:name]) {
-            return true;
+    @synchronized (self) {
+        for (TLAttributeNameValue* attribute in self.attributes) {
+            if ([attribute.name isEqualToString:name]) {
+                return true;
+            }
         }
     }
-    
     return false;
 }
 
@@ -162,65 +167,6 @@ static NSUUID* NOT_DEFINED_UUID;
     [string appendFormat:@" modificationDate: %lld\n", self.modificationDate];
     [string appendString:@" attributes:\n"];
     for (TLAttributeNameValue *attribute in self.attributes) {
-        [string appendFormat:@" %@: %@\n", attribute.name, attribute.value];
-    }
-    return string;
-}
-
-@end
-
-//
-// TLTwincodeImpl
-//
-
-#undef LOG_TAG
-#define LOG_TAG @"TLTwincodeImpl"
-
-@implementation TLTwincodeImpl
-
-- (nonnull instancetype)initWithUUID:(nonnull NSUUID *)uuid modificationDate:(int64_t)modificationDate attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes {
-    DDLogVerbose(@"%@ initWithUUID: %@ modificationDate: %lld attributes: %@", LOG_TAG, uuid, modificationDate, attributes);
-    
-    self = [super init];
-    
-    _uuid = uuid;
-    _modificationDate = modificationDate;
-    _attributes = attributes;
-    return self;
-}
-
-- (nullable id)getAttributeWithName:(nonnull NSString *)name {
-    DDLogVerbose(@"%@ getAttributeWithName: %@", LOG_TAG, name);
-    
-    for (TLAttributeNameValue* attribute in self.attributes) {
-        if ([attribute.name isEqualToString:name]) {
-            return attribute;
-        }
-    }
-    
-    return nil;
-}
-
-- (BOOL)hasAttributeWithName:(nonnull NSString *)name {
-    DDLogVerbose(@"%@ hasAttributeWithName: %@", LOG_TAG, name);
-    
-    for (TLAttributeNameValue* attribute in self.attributes) {
-        if ([attribute.name isEqualToString:name]) {
-            return true;
-        }
-    }
-    
-    return false;
-}
-
-- (NSString *)description {
-    
-    NSMutableString* string = [NSMutableString stringWithCapacity:1024];
-    [string appendString:@"TLTwincodeImpl\n"];
-    [string appendFormat:@" id: %@\n", [self.uuid UUIDString]];
-    [string appendFormat:@" modificationDate: %lld\n", self.modificationDate];
-    [string appendString:@" attributes:\n"];
-    for (TLAttributeNameValue* attribute in self.attributes) {
         [string appendFormat:@" %@: %@\n", attribute.name, attribute.value];
     }
     return string;

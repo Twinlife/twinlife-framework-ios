@@ -48,24 +48,3 @@
 - (NSUInteger)hash;
 
 @end
-
-//
-// TLTwincodeImpl
-//
-
-@class TLAttributeNameValue;
-
-@interface TLTwincodeImpl : NSObject
-
-@property (nonnull, readonly) NSUUID *uuid;
-@property (readonly) int64_t modificationDate;
-@property (nonnull, readonly) NSArray<TLAttributeNameValue *> *attributes;
-
-- (nonnull instancetype)initWithUUID:(nonnull NSUUID *)uuid modificationDate:(int64_t)modificationDate attributes:(nonnull NSArray<TLAttributeNameValue *> *)attributes;
-
-- (nullable id)getAttributeWithName:(nonnull NSString *)name;
-
-- (BOOL)hasAttributeWithName:(nonnull NSString *)name;
-
-@end
-

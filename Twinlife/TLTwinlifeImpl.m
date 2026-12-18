@@ -299,6 +299,7 @@ static const int ddLogLevel = DDLogLevelWarning;
 #define DATABASE_VERSION 27
 
 static NSTimeInterval MAX_DISCONNECTED_TIMEOUT = 512; // s
+static int LOCK_RETRY_TIMEOUT = 250; // ms, retry delay when the server connection lock is held by another process
 
 static TLTwinlife *sharedTwinlife;
 static atomic_ullong requestId;
@@ -1420,7 +1421,8 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
     
     // Keep the date when we are suspended: we will need to reload some objects.
     self.lastSuspendDate = [[NSDate date] timeIntervalSince1970] * 1000;
-    
+    CFNotificationCenterRemoveEveryObserver(self.darwinNotificationCenter, (__bridge const void *)(self));
+
     if (self.twinlifeSuspendObserver) {
         [self.twinlifeSuspendObserver onTwinlifeSuspend];
     }
@@ -1470,6 +1472,7 @@ static TLBinaryPacketIQSerializer *IQ_ON_ERROR_SERIALIZER_INSTANCE = nil;
 }
 
 static void darwinNotificationObserver(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    DDLogVerbose(@"%@ darwinNotificationObserver %@", LOG_TAG, name);
 
     TLTwinlife *twinlifeImpl = (__bridge TLTwinlife *)observer;
     [twinlifeImpl notifyPushAPNs];
@@ -1479,7 +1482,13 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
     DDLogVerbose(@"%@ notifyPushAPNs", LOG_TAG);
 
     TLTwinlifeStatus status = [self status];
-    if (status == TLTwinlifeStatusStarted) {
+    if (status != TLTwinlifeStatusStarted && status != TLTwinlifeStatusStarting) {
+        return;
+    }
+
+    // In background, we can be suspended at any time: answer only when we are connected and can receive
+    // the message, otherwise let the NotificationServiceExtension handle the push.
+    if (!self.inBackground || [self isTwinlifeOnline]) {
         CFNotificationCenterPostNotification(self.darwinNotificationCenter, self.inBackground ? TL_NOTIFY_APP_BACKGROUND : TL_NOTIFY_APP_FOREGROUND, nil, nil, YES);
     }
 }
@@ -1510,6 +1519,12 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
         atomic_store(&self->_twinlifeStatus, TLTwinlifeStatusStarting);
         if (self.twinlifeConfiguration.enableSetup) {
             CFNotificationCenterAddObserver(self.darwinNotificationCenter, (__bridge const void *)(self), darwinNotificationObserver, TL_NOTIFY_APNS, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+
+            // In background, we are not connected yet and can be suspended before: let the NotificationServiceExtension
+            // continue, it is notified by the connection thread if it holds the server connection lock.
+            if (!self.inBackground) {
+                CFNotificationCenterPostNotification(self.darwinNotificationCenter, TL_NOTIFY_APP_FOREGROUND, nil, nil, YES);
+            }
         } else {
             // For the NotificationServiceExtension, reload the secure keys
             self.twinlifeSecuredConfiguration = [TLTwinlifeSecuredConfiguration loadWithSerializerFactory:self.serializerFactory alternateApplication:NO];
@@ -2744,6 +2759,7 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
 
             if (hasNetwork && (status == TLTwinlifeStatusStarted || status == TLTwinlifeStatusStarting)) {
                 TLConnectionStatus connectionStatus = [serverConnection connectionStatus];
+                int serviceTimeout = 5000;
 
                 // Try to connect if there is no active WebSocket and we are starting or started.
                 if (connectionStatus == TLConnectionStatusNoService) {
@@ -2759,9 +2775,15 @@ static void darwinNotificationObserver(CFNotificationCenterRef center, void *obs
                             [serverConnection serviceWithTimeout:500];
                             break;
                         }
+                    } else if (self.twinlifeConfiguration.enableSetup) {
+                        DDLogInfo(@"%@ post darwin notification tag %@", LOG_TAG, TL_NOTIFY_APP_BACKGROUND);
+                        CFNotificationCenterPostNotification(self.darwinNotificationCenter, self.inBackground ? TL_NOTIFY_APP_BACKGROUND : TL_NOTIFY_APP_FOREGROUND, nil, nil, YES);
+
+                        // The NotificationServiceExtension releases the lock when it receives our notification: retry quickly.
+                        serviceTimeout = LOCK_RETRY_TIMEOUT;
                     }
                 }
-                [serverConnection serviceWithTimeout:5000];
+                [serverConnection serviceWithTimeout:serviceTimeout];
             } else {
                 [serverConnection serviceWithTimeout:30000];
             }
